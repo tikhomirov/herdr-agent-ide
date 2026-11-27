@@ -127,14 +127,44 @@ export const touch = (host, path) => remote(host, `[ ! -e ${q(path)} ] || { echo
 export const rename = (host, from, to) => remote(host, `[ ! -e ${q(to)} ] || { echo "Already exists" >&2; exit 1; }; mv -- ${q(from)} ${q(to)}`);
 export const remove = (host, path, dir) => remote(host, dir ? `rmdir -- ${q(path)}` : `rm -- ${q(path)}`);
 
-/** Host aliases of ~/.ssh/config (no wildcards), for suggestions. */
+/** Host aliases of ~/.ssh/config (no wildcards), following Include, for suggestions. */
 export async function sshHosts() {
-  const r = await exec("sh", ["-c", 'cat "$HOME/.ssh/config" 2>/dev/null']);
+  const r = await exec("bash", ["-c", `hosts() {
+  local f="$1" base line rest inc g h
+  [ -f "$f" ] || return
+  base="$(cd "$(dirname "$f")" && pwd)"
+  while IFS= read -r line || [ -n "$line" ]; do
+  [[ "$line" =~ ^[[:space:]]*# ]] && continue
+  if [[ "$line" =~ ^[Ii][Nn][Cc][Ll][Uu][Dd][Ee][[:space:]]+(.+)$ ]]; then
+    rest="\${BASH_REMATCH[1]}"
+    while [[ "$rest" =~ ^([^[:space:]]+)(.*)$ ]]; do
+      inc="\${BASH_REMATCH[1]}"; rest="\${BASH_REMATCH[2]#+([[:space:]])}"
+      case "$inc" in
+        "~/"*) inc="$HOME/\${inc#\\~/}" ;;
+        "~") inc="$HOME" ;;
+        /*) ;;
+        *) inc="$base/$inc" ;;
+      esac
+      for g in $inc; do [ -f "$g" ] && hosts "$g"; done
+    done
+    continue
+  fi
+  if [[ "$line" =~ ^[Hh][Oo][Ss][Tt][[:space:]]+(.+)$ ]]; then
+    rest="\${BASH_REMATCH[1]}"
+    while [[ "$rest" =~ ^([^[:space:]]+)(.*)$ ]]; do
+      h="\${BASH_REMATCH[1]}"; rest="\${BASH_REMATCH[2]#+([[:space:]])}"
+      case "$h" in '*'|'?'|'!') continue ;; esac
+      printf '%s\\n' "$h"
+    done
+  fi
+  done < "$f"
+}
+shopt -s extglob
+hosts "$HOME/.ssh/config" | awk '!seen[\$0]++'`]);
   const hosts = [];
-  for (const line of r.stdout.split("\n")) {
-    const m = /^\s*Host\s+(.+)$/i.exec(line);
-    if (!m) continue;
-    for (const h of m[1].trim().split(/\s+/)) if (!/[*?!]/.test(h) && !hosts.includes(h)) hosts.push(h);
+  for (const line of (r.stdout ?? "").split("\n")) {
+    const h = line.trim();
+    if (h && !hosts.includes(h)) hosts.push(h);
   }
   return hosts;
 }

@@ -50,6 +50,10 @@ class Panel {
     this.pr = InputState.new({ placeholder: "" });
     this.pr.on("submit", (_e, cx) => this.runPrompt(cx));
     for (const i of [this.name, this.host, this.fpath]) i.on("submit", (_e, cx) => this.saveForm(cx));
+    this.refreshHosts(cx);
+  }
+
+  refreshHosts(cx) {
     cx.spawn(async (cx) => { try { this.hosts = await ssh.sshHosts(); } catch {} cx.notify(); });
   }
 
@@ -150,7 +154,8 @@ class Panel {
 
   // ---- the form: add or edit a server of this project ----
 
-  openForm(i) {
+  openForm(i, cx) {
+    if (cx) this.refreshHosts(cx);
     this.view = "form"; this.editing = i;
     const r = i == null ? null : this.project.list[i];
     this.name.set_value(r?.name ?? ""); this.host.set_value(r?.host ?? ""); this.fpath.set_value(r?.path ?? "");
@@ -173,7 +178,7 @@ class Panel {
     this.project = { list, active: 0 };
     store.set(this.folder, this.project);
     this.data = null; this.loaded = null;
-    if (list.length) this.view = "tree"; else this.openForm(null);
+    if (list.length) this.view = "tree"; else this.openForm(null, cx);
     cx.notify();
   }
   choose(i, cx) {
@@ -239,7 +244,7 @@ class Panel {
       .child(this.btn(t, "rf-file", "file-plus", "New file", (cx) => this.startPrompt("file", null, cx), this.prompt?.kind === "file"))
       .child(this.btn(t, "rf-folder", "folder-plus", "New folder", (cx) => this.startPrompt("folder", null, cx), this.prompt?.kind === "folder"))
       .child(this.btn(t, "rf-ssh", "terminal", "SSH terminal in the selected folder", (cx) => this.openShell(cx)))
-      .child(this.btn(t, "rf-edit", "pencil", "Edit this server", (cx) => { this.openForm(this.project.active); cx.notify(); }));
+      .child(this.btn(t, "rf-edit", "pencil", "Edit this server", (cx) => { this.openForm(this.project.active, cx); cx.notify(); }));
 
     const pathRow = h_flex().h(34).flex_none().px(10).gap(6).items_center().border_b(1).border_color(t.border)
       .child(this.btn(t, "rf-up", "arrow-up", "Parent folder", (cx) => this.go(parentOf(this.here()), cx)))
@@ -252,7 +257,7 @@ class Panel {
         .on_click((_e, cx) => this.choose(i, cx))
         .child(div().min_w(0).truncate().child(tr(x.name))).child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.dim).child(`${x.host}:${x.path}`))))
       .child(h_flex().id("remote-add").h(28).px(8).gap(8).items_center().rounded(6).cursor_pointer().hover((s) => s.bg(t.hover)).text_size(12.5).text_color(t.muted)
-        .on_click((_e, cx) => { this.menu = false; this.openForm(null); cx.notify(); }).child("+ Add a server…"));
+        .on_click((_e, cx) => { this.menu = false; this.openForm(null, cx); cx.notify(); }).child("+ Add a server…"));
 
     const note = this.msg
       ? div().flex_none().px(12).py(6).text_size(12).text_color(this.msg.error ? t.blocked : t.done).border_b(1).border_color(t.border).child(tr(this.msg.error ?? this.msg.ok))
