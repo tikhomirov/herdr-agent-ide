@@ -28,6 +28,8 @@
     "ctrl-f": "chat.find"
   },
   "layout:agent-ide": {
+    "alt-left": "ide-topbar.back",
+    "alt-right": "ide-topbar.forward",
     "ctrl-shift-w": "tabs-ide-tasks.close",
     "ctrl-shift-n": "tabs-ide-tasks.newspace",
     "f2": "tabs-ide-tasks.rename-tab",

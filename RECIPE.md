@@ -99,7 +99,7 @@ Install: `./install.sh` then `herdr-app do layout.switch '{"name":"agent-ide"}'`
 Done when: sidebar, tab bar, main and right panel show; the pane header is Herdr's `pane`; the bar has Files, Changes, Git, Tasks, Artifacts, Remote, Browser, Pi and the switcher; Tasks lists `herdr-task` tasks and opens the thread; Browser/Select/Remote work as above; the Assistant tab starts on the first message; `herdr-app check` passes for `tabs-ide-tasks` and `agents-ide`.
 
 ### Sidebar style (idea: [petekp/coordinator](https://github.com/petekp/coordinator), MIT)
-Top row `ide-topbar` (search + toggle, no logo). Spaces and group headers in `agents-ide`, and spaces without a picked icon in `spaces-chat`, use a colored letter tile (`tile.js`, color stable per space id).
+Top row `ide-topbar` (logo, RU/EN, search, back/forward through recent agent chats, sidebar toggle). In Agent IDE, Alt+← and Alt+→ jump that history (`lib/keys.json`, layout `agent-ide`). Spaces and group headers in `agents-ide`, and spaces without a picked icon in `spaces-chat`, use a colored letter tile (`tile.js`, color stable per space id).
 
 ### Pi chat (`mods/chat-acp`)
 
