@@ -1,6 +1,6 @@
 # Prompt to start an agent on this package
 
-Paste this into a new agent session opened in the repository folder (`~/src/herdr-agent-ide`):
+Paste this into a new agent session opened in the repository folder (`~/Projects/herdr-agent-ide`; a symlink also exists at `~/src/herdr-agent-ide`):
 
 ```
 You are continuing work on Agent IDE for Herdr (this repository): a layout plus 36 mods that turn Herdr into an IDE for coding agents, with a per-project Coordinator, tasks, a Claude/Codex/Pi chat, a shared browser, Remote over SSH, and a Russian/English UI.
