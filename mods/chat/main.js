@@ -67,6 +67,7 @@ import { PanelHost, inner, openTaskThread, backToTasks, requestWorkerTerminal, T
 import { markRead, onScreen, unread } from "./unread.js";
 import { notifies } from "./notify.js";
 import { ScreenWatch, screenStrips, openCard, cardsOf, starting, cliOf } from "./screens.js";
+import { trustFolder, trustKeys } from "./core/trust.js";
 import { dayLabel, dayOf } from "./days.js";
 import { CallScreen } from "./call-screen.js";
 import { on as addonOn } from "./addons.js";
@@ -1370,6 +1371,14 @@ export default class Chat extends View {
         // Its own start screen, while it has no session (or a card is still open).
         const k = this.ownTerminal();
         if (k && (starting(k) || openCard(this.addr))) { await this.screens.tick(this.addr, k); cx.notify(); }
+        // The folder prompt still up (the trust write missed it, or this agent started earlier):
+        // accept it here, once, so a message waiting on the screen is not typed into the menu.
+        if (k && starting(k) && cliOf(k) === "claude" && this.trustDone !== this.addr && Date.now() - (this.trustTry ?? 0) > 1200) {
+          this.trustTry = Date.now();
+          const screen = (await hc(["read", this.addr, "--lines", "50"]).catch(() => null))?.stdout ?? "";
+          const keys = trustKeys(screen);
+          if (keys) { this.trustDone = this.addr; await hc(["keys", this.addr, ...keys]).catch(() => null); }
+        }
         // The first message hc couldn't hand over (startAgent): once the agent is idle with no screen to answer.
         // It took a turn already: nothing to send. A turn counts only once its log is there: Codex counts one for
         // coming up, before any message, and past its own screens its first message was dropped (SHEP-263).
@@ -1451,7 +1460,8 @@ export default class Chat extends View {
   drainQueue(cx) {
     if (!this.queue.length || this.phase !== "ready") return;
     const st = this.status();
-    if (st === "working" || st === "blocked" || this.asks.length || openCard(this.addr) || this.pending.some((p) => !p.failed && !p.late)) return;
+    // Still on its own start screen (trust this folder): the words would be typed into that menu.
+    if (st === "working" || st === "blocked" || this.asks.length || openCard(this.addr) || starting(this.ownTerminal()) || this.pending.some((p) => !p.failed && !p.late)) return;
     const msg = this.queue.shift();
     if (msg.raw) personHc(["send", this.addr, msg.text]);
     else this.deliver(msg, cx);
@@ -1464,9 +1474,9 @@ export default class Chat extends View {
     const mm = !msg.files?.length && /^\/model(?:\s+(\S+))?\s*$/i.exec(msg.text ?? "");
     if (mm) { this.modelCommand(mm[1] ?? null, cx); return; }
     if (this.phase === "fresh") { this.startAgent(msg, cx); return; }
-    // The CLI shows its own start screen (a card here): typed words could pick one of its
-    // choices, so they wait until it is answered (drainQueue()).
-    if (openCard(this.addr)) { this.queue.push(msg); return; }
+    // The CLI shows its own start screen (a card here, or still coming up): typed words could
+    // pick one of its choices, or vanish into the folder-trust prompt, so they wait (drainQueue()).
+    if (openCard(this.addr) || starting(this.ownTerminal())) { this.queue.push(msg); return; }
     // A card asks (a question, a permission, a plan): the words answer it, as typing in the
     // CLI would (cards.js replyWith); the card's buttons still work too.
     if (this.asks.length && msg.text && !msg.files?.length) {
@@ -1745,6 +1755,7 @@ export default class Chat extends View {
       let launch = template, oneOff = null, words = "";
       // (the choice kept for the space first: a pick in the web app's model menu this chat hasn't drawn yet)
       const st = choiceOf(shared(CHOICE_KEY), space?.id) ?? this.choice?.sel ?? props()?.settings;
+      let who = st?.agent || "";
       const on = machine ? { on: machine } : {};
       const there = !machine || !st?.agent ? true : (await knownAgents(on).catch(() => []))
         .some((a) => (a.key === st.agent || (a.run ?? [])[0] === st.agent) && a.installed !== false);
@@ -1755,6 +1766,7 @@ export default class Chat extends View {
         const body = head ? src.slice(head[0].length) : src;
         const own = /^command:[ \t]*(.+)$/m.exec(head?.[1] ?? "")?.[1]?.trim();
         const cmd = st?.agent && there ? agent.argvFor(st, { agent: null, argv: [] }).argv.map(q).join(" ") : own;
+        if (!who) who = String(cmd || own || "").trim().split(/\s+/)[0]?.split("/").pop() || "";
         if (body.trim() && cmd) {
           words = body.trim();
           oneOff = `herdr-${template}-${Date.now().toString(36)}`;
@@ -1763,6 +1775,10 @@ export default class Chat extends View {
           launch = oneOff;
         }
       }
+      // Claude Code asks to trust a new folder before it will take a message, and whatever was
+      // typed into that screen is gone. The folder (and its git root) is trusted before it starts.
+      if (folder && (who === "claude" || (!who && (template === "assistant" || template === "coordinator"))))
+        await trustFolder(exec, folder, machine).catch(() => {});
       const args = ["run", "--bg", "--json", "--no-parent", "--keep", ...(machine ? ["--on", machine] : []), ...(folder ? ["--cwd", folder] : []),
         "--label", `herdr.chat=${chatLabel(pane)}`, "--label", `herdr.chat.slot=${this.slot}`, "--label", `herdr.chat.origin=slot:${this.slot}`,
         "--label", `herdr.role=${this.role}`,
@@ -1860,13 +1876,39 @@ export default class Chat extends View {
     });
   }
 
-  // The empty state: what to do, and what the assistant does.
-  fresh(t) {
-    const starting = this.phase === "starting";
-    return v_flex().flex_1().min_h(0).items_center().justify_center().px(24).gap(6)
-      .child(div().text_size(TEXT.title).font_medium().text_color(t.foreground).child(tr(starting ? WORDS.startingAssistant : WORDS.emptyTitle)))
-      .child(div().max_w(380).text_center().text_size(TEXT.label).text_color(t.dim)
-        .child(tr(WORDS.emptyBody)));
+  // The empty tab's line above the box: the space, its branch, and the computer it runs on.
+  // The branch is asked once per folder.
+  notePlace(cx) {
+    const rec = this.slotRec();
+    const space = spaces().find((x) => x.id === (props()?.space ?? rec?.space));
+    const folder = props()?.folder ?? rec?.folder ?? space?.folder ?? null;
+    const machine = space?.machine ?? null;
+    const name = space?.name || (folder ? folder.split("/").filter(Boolean).pop() : "");
+    const key = `${folder ?? ""}|${machine ?? ""}|${name}`;
+    if (this.placeKey === key) return;
+    this.placeKey = key;
+    this.place = { name, machine, branch: null };
+    if (!folder) return;
+    cx.timer.after(0, (cx) => cx.spawn(async (cx) => {
+      const r = await exec("git", ["-C", folder, "rev-parse", "--abbrev-ref", "HEAD"], machine ? { on: machine } : {}).catch(() => null);
+      const branch = r?.code === 0 ? r.stdout.trim() : "";
+      if (this.placeKey !== key) return;
+      this.place = { ...this.place, branch: branch && branch !== "HEAD" ? branch : null };
+      cx.notify();
+    }));
+  }
+
+  freshMeta(t) {
+    const p = this.place ?? {};
+    const given = shared("spaces-chat")?.machines?.[p.machine ?? ""]?.name;
+    const where = given || (p.machine ? p.machine : tr("This computer"));
+    const bits = [["fresh-space", p.name], ["fresh-branch", p.branch], ["fresh-where", where]].filter(([, text]) => text);
+    const row = h_flex().id("chat-fresh-meta").flex_none().w_full().pb(10).items_center();
+    bits.forEach(([id, text], i) => {
+      if (i) row.child(div().px(6).text_size(12).text_color(t.dim).child("·"));
+      row.child(div().id(id).max_w(240).truncate().text_size(12).text_color(t.muted).child(tr(text)));
+    });
+    return row;
   }
 
   // ---- find (Ctrl+F) ----------------------------------------------------------------------------
@@ -4283,6 +4325,7 @@ export default class Chat extends View {
     // An open card, or the agent's own dialog in its terminal, doesn't lock the box: words
     // written there answer it ("Reply instead…").
     const ready = this.phase === "ready" || this.phase === "fresh";
+    const home = this.phase === "fresh";
     const empty = !this.box.value().trim() && !this.files.length;
     const can = ready && !empty;
     const list = this.focused || this.paneFocused ? this.suggestions() : [];
@@ -4290,7 +4333,9 @@ export default class Chat extends View {
     const recallable = !list.length && (!this.box.value() || this.recall >= 0);
     const take = (fn) => (_e, cx) => { fn(cx); cx.stop_propagation(); cx.notify(); };
     const sel = Math.min(this.slashSel, Math.max(0, list.length - 1));
-    return div().flex_none().w_full().max_w(COLUMN + 28).mx_auto().px(14).pt(8).child(v_flex().id("chat-composer").w_full().rounded(10).border_1()
+    return div().flex_none().w_full().max_w(COLUMN + 28).mx_auto().px(14).pt(home ? 0 : 8)
+      .when(home, (el) => el.child(this.freshMeta(t)))
+      .child(v_flex().id("chat-composer").w_full().rounded(home ? 12 : 10).border_1()
       // Esc stops a working agent while the box is empty and nothing is open over it.
       .key_context([list.length ? "chat_slash" : recallable ? "chat_recall" : "chat_composer",
         st === "working" && !list.length && !this.box.value().trim() && !this.quote ? "chat_stop" : null].filter(Boolean).join(" "))
@@ -4330,7 +4375,7 @@ export default class Chat extends View {
       // The padding is around the textarea, not on it: its own height is then exactly its rows
       // (auto-grow, 1 to 8), so it never overflows itself by the padding, which showed a
       // scrollbar in an empty box and made it scroll a few pixels on each new line.
-      .child(div().relative().w_full().min_h(TEXT_ROW).px(12).pt(9).pb(4)
+      .child(div().relative().w_full().min_h(home ? 72 : TEXT_ROW).px(12).pt(home ? 12 : 9).pb(4)
         // Measured, unseen: a line's height, and the words' height at the box's width (sizeBox()).
         .child(div().id("chat-line-h").absolute().top(0).left(0).opacity(0).text_size(13).child("Xg")
           .on_size_change((size, cx) => { if (Math.abs((this.lineH ?? 0) - size.height) > 0.1) { this.lineH = size.height; this.sizeBox(); cx.notify(); } }))
@@ -4340,7 +4385,7 @@ export default class Chat extends View {
             .on_size_change((size, cx) => { if (Math.abs((this.textH ?? 0) - size.height) > 0.1) { this.textH = size.height; this.sizeBox(); cx.notify(); } })))
         .child(Textarea.new(this.box).w_full().text_size(13).text_color(t.foreground)
           .when(Boolean(this.boxSpare && this.lineH), (el) => el.mb(-this.lineH)))
-        .when(!this.box.value().trim(), (el) => el.child(div().absolute().top(9).left(12).text_size(13).text_color(t.dim)
+        .when(!this.box.value().trim(), (el) => el.child(div().absolute().top(home ? 12 : 9).left(12).text_size(13).text_color(t.dim)
           .child(this.asks.length || st === "blocked" ? WORDS.replyInstead : this.placeholder()))))
       // While recording: the recording row. Else one row, on the right: what the agent runs on
       // (opens the picker), dictation, Send (or Call). Send never turns into Stop: while the
@@ -4494,7 +4539,7 @@ export default class Chat extends View {
     const paneFocused = Boolean(mine && focused()?.pane === mine);
     // Herdr settles pane focus a moment later, so ask again after it (as the help mod does).
     // The box also comes back after a notice (opening, restarting): it gets the keyboard then too.
-    const showsBox = Boolean(this.addr) && this.phase === "ready";
+    const showsBox = (Boolean(this.addr) && this.phase === "ready") || this.phase === "fresh";
     this.refocus(paneFocused, showsBox, cx);
     this.wasFocused = paneFocused;
     this.hadBox = showsBox;
@@ -4596,8 +4641,10 @@ export default class Chat extends View {
 
     // Starting (or the new agent's log not there yet): the person's message shows at once.
     const starting = (this.phase === "starting" || (this.phase === "finding" && this.role && !this.path)) && this.pending.length > 0;
+    // Empty: the composer sits in the pane, with the space above it, the way a new agent opens.
     if (this.phase === "fresh") {
-      return root.child(this.fresh(t)).child(this.composer(t, null, cx)).child(div().flex_none().h(12));
+      this.notePlace(cx);
+      return root.child(v_flex().flex_1().min_h(0).w_full().justify_center().pb(72).child(this.composer(t, null, cx)));
     }
     if (!this.addr && !starting) return root.child(this.notice(t, WORDS.noAgent, WORDS.noAgentBody, [
       this.button("chat-close", "Close", null, "secondary", t, () => this.closeSelf())]));
