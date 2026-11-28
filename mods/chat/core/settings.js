@@ -11,6 +11,10 @@ import { SERVE } from "./host.js";
 // the others are one setting for every space (docs/settings.md says which and why).
 export const SECTIONS = [
   { id: "agents", title: "Agents", icon: "bot", space: true },
+  // The chat's + menu (Orchestrator, Planning, Debugging, Dialogue). The body is the shipped file unless this scope replaces it.
+  { id: "modes", title: "Modes", icon: "file-text", space: true },
+  // How this space's Assistant should act for the person (habits.py); only a local space (one project folder).
+  { id: "habits", title: "Habits", icon: "bookmark", space: "local" },
   { id: "tasks", title: "Tasks", icon: "list-checks", space: true },
   // Everywhere's heartbeat, schedule and events, and a space's own (core/autopilot.js); a space switches it on in its
   // Assistant's header
@@ -18,6 +22,21 @@ export const SECTIONS = [
   { id: "notify", title: "Notify", icon: "bell", space: true },
   { id: "secrets", title: "Secrets", icon: "key", space: true },
 ];
+// Space settings › Habits: the Assistant's project habits file (outside the repo).
+export const HABITS_ABOUT = "How this space's Assistant should act for you. One topic per habit; a new rule that contradicts an old topic replaces it. The Assistant updates these when you ask it to remember; edits here apply when the Assistant starts a new session. Habits saved from chat keep the date and a link to that message in project history.";
+export const HABITS = {
+  topic: "Topic", rule: "Rule",
+  topicPlaceholder: "brevity", rulePlaceholder: "Answer as short and simply as possible",
+  add: "Add habit", save: "Save", cancel: "Cancel",
+  none: "No habits yet.",
+  badTopic: "Topic needs a short name without a colon.",
+  badRule: "Write the rule.",
+  edit: "Edit", remove: "Remove",
+  fromMsg: "From chat",
+  closeMsg: "Close",
+  noMsg: "That message is not in history.",
+  loadingMsg: "Loading…",
+};
 // The window's title over its pages: Everywhere's, or a space's own.
 export const TITLE = "Settings";
 export const SPACE_TITLE = "Space settings";

@@ -54,7 +54,7 @@ import * as slash from "./slash.js";
 import * as mentions from "./core/mentions.js";
 import { SH, TEMPLATES_SH } from "./core/paths.js";
 import { settle } from "./core/pending.js";
-import { dirsReady } from "./dirs.js";
+import { dirs, dirsReady } from "./dirs.js";
 import * as agent from "./agent.js";
 import { cleanCommand } from "./core/clean-env.js";
 import * as choices from "./settings.js";
@@ -69,6 +69,8 @@ import { markRead, onScreen, unread } from "./unread.js";
 import { notifies } from "./notify.js";
 import { ScreenWatch, screenStrips, openCard, cardsOf, starting, cliOf } from "./screens.js";
 import { trustFolder, trustKeys } from "./core/trust.js";
+import { MODE_ORDER, MODE_DEFAULT, MODE_META, parseMode, modeBody, modeSet, withMode } from "./core/modes.js";
+import { MCP_PY } from "./core/mcp.js";
 import { dayLabel, dayOf } from "./days.js";
 import { CallScreen } from "./call-screen.js";
 import { on as addonOn } from "./addons.js";
@@ -391,6 +393,17 @@ export default class Chat extends View {
     this.slashSel = 0;
     this.slashOff = null;
     this.cmds = [];
+    // The + menu: a mode (Ask is the default), Attach, and Claude's MCP servers.
+    this.mode = MODE_DEFAULT;
+    this.modeDefaults = null;
+    this.plus = null;
+    this.plusBox = InputState.new({ placeholder: tr("Search modes") });
+    this.mcpBox = InputState.new({ placeholder: tr("Search MCP") });
+    this.plusBox.on("change", (_e, cx) => cx.notify());
+    this.mcpBox.on("change", (_e, cx) => cx.notify());
+    this.mcpRows = null;
+    this.mcpNote = false;
+    this.mcpErr = null;
     // "#": the spaces this agent's machine reaches (core/mentions.js) and the ones picked into the box
     this.reach = null;
     this.picked = [];
@@ -615,6 +628,8 @@ export default class Chat extends View {
     this.jobStopping = new Set();
     this.anchor = null;
     this.loadingEarlier = false;
+    // Sources already handed to herdr-task history append (sessionPath#id).
+    this.historySent = null;
   }
 
   // Closing (back to the terminal, or the pane goes): its flag goes, and a Codex agent's waiting
@@ -625,6 +640,8 @@ export default class Chat extends View {
     if (this.host) return this.host.close(cx);
     this.box.release();
     this.findBox.release();
+    this.plusBox.release();
+    this.mcpBox.release();
     this.scroll.release();
     this.dict.cancel();
     if (this.call) await this.hangup();
@@ -1227,6 +1244,44 @@ export default class Chat extends View {
     // A log read from its start (a new agent's first message makes it) may already hold
     // messages sent from here.
     this.settlePending();
+    this.historySync();
+  }
+
+  // Coordinator only: append new user/assistant turns to the project history DB (dedupe on source).
+  historySync() {
+    if (!this.assistant() || !this.conv || !this.path || this.path === "pending") return;
+    const folder = props()?.folder ?? this.slotRec()?.folder ?? this.t?.foreground?.cwd ?? this.t?.cwd;
+    if (!folder) return;
+    const sent = (this.historySent ??= new Set());
+    const dir = `${appHome()}/data/history-append`;
+    for (const x of this.conv.items) {
+      if ((x.kind !== "user" && x.kind !== "agent") || !String(x.text || "").trim()) continue;
+      // Other agents' / injected messages keep `from`; the person's own have it cleared in settlePending.
+      if (x.kind === "user" && x.from) continue;
+      const source = `${this.path}#${x.id}`;
+      if (sent.has(source)) continue;
+      sent.add(source);
+      const role = x.kind === "user" ? "user" : "assistant";
+      const at = x.at != null ? String(x.at) : null;
+      const text = String(x.text);
+      // Fire-and-forget: UNIQUE source makes resume/re-read a no-op; argv stays short via --from.
+      (async () => {
+        const tmp = `${dir}/${Date.now()}-${Math.random().toString(36).slice(2, 8)}.tmp`;
+        try {
+          await exec("mkdir", ["-p", dir]).catch(() => {});
+          await writeTextFile(tmp, text, null);
+          const args = ["history", "append", "--folder", folder, "--role", role, "--source", source, "--from", tmp];
+          if (at) args.push("--at", at);
+          const r = await exec("herdr-task", args);
+          // exec does not throw on non-zero: drop the optimistic mark so a later sync can retry.
+          if (r?.code !== 0) throw new Error((r.stderr || r.stdout || "history append failed").trim());
+        } catch {
+          sent.delete(source);
+        } finally {
+          await exec("rm", ["-f", tmp]).catch(() => {});
+        }
+      })();
+    }
   }
 
   // A message sent from here is in once the log has it (its typed words, at least: an image
@@ -1291,6 +1346,7 @@ export default class Chat extends View {
       if (!mine.size) this.myReacts.delete(id);
     }
     this.settlePending();
+    this.historySync();
     this.stick = true;
     if (this.call) this.callRecent();
     cx.notify();
@@ -1356,6 +1412,9 @@ export default class Chat extends View {
           if (this.thread) return;
           // An Assistant that ran and ended (its /exit, GitHub #1039): its tab stays, with Restart Assistant (the same
           // conversation, resumed) where its chat was. Closing it is the person's call.
+          // Chat ⇄ Terminal recreates the pane with only { terminal }, so role/slot may be gone: restore them from
+          // the agent's labels (still on this.t from before locate() called it ended).
+          this.restoreCoordinator();
           if (this.resumable()) { this.endedAssistant = true; cx.notify(); return; }
           // A Coordinator tab's chat stays: empty again, ready to start the next one. One that ended before it ever
           // ran (its CLI not found on another machine, GitHub #839) says why, and the message goes back in the box.
@@ -1431,7 +1490,8 @@ export default class Chat extends View {
     this.pickedTasks = [];
     // Also while the agent asks in its terminal: the words answer it there (deliver()).
     if (!text && !this.files.length) return;
-    const msg = { id: `m${Date.now()}`, text, files: this.files, quote: this.quote };
+    const msg = { id: `m${Date.now()}`, text, files: this.files, quote: this.quote, mode: this.mode };
+    this.plus = null;
     this.box.set_value("");
     // If the textarea still adds Enter's new line after this, take it out again.
     cx.timer.after(30, () => { if (!this.box.value().trim()) this.box.set_value(""); });
@@ -1494,7 +1554,8 @@ export default class Chat extends View {
       return;
     }
     // Herdr tag lines before the words: the message it replies to, the tasks it mentions.
-    const body = messageBody({ text: msg.text, quote: msg.quote?.text ?? null, tags: this.taskTags(msg.text) });
+    const tags = this.taskTags(msg.text);
+    const body = messageBody({ text: msg.text, quote: msg.quote?.text ?? null, tags });
     const p = { id: `pending-${msg.id}`, text: msg.text, replyTo: msg.quote ? excerpt(msg.quote.text, 80) : null, files: msg.files.filter((f) => !f.image).map((f) => f.name),
       paths: msg.files.filter((f) => f.image).map((f) => f.path), at: Date.now(), sent: body,
       match: norm(msg.text).slice(0, 60) || null, msg };
@@ -1504,8 +1565,10 @@ export default class Chat extends View {
     cx.spawn(async (cx) => {
       let r;
       try {
+        const spoken = await this.spoken(msg).catch(() => msg.text);
+        const full = messageBody({ text: spoken, quote: msg.quote?.text ?? null, tags });
         const paths = await attach.deliver(msg.files, this.addr, this.machine);
-        p.sent = [body, ...paths].filter(Boolean).join("\n\n");
+        p.sent = [full, ...paths].filter(Boolean).join("\n\n");
         // (a message with pictures: its Enter again if Claude Code lost it, sendTyped(); one that stayed in its box
         // last time gets only its Enter now, never typed twice)
         markSaid(this.sendIo(cx), this.addr);
@@ -1738,7 +1801,7 @@ export default class Chat extends View {
     const reply = msg?.quote ? `<hc reply-to="${excerpt(msg.quote.text, 80)}"/>\n` : "";
     // Files here go as their paths; on another machine they follow once it runs (hc put needs it).
     const local = machine || !msg ? [] : msg.files.map((f) => f.path);
-    const task = msg ? [reply + msg.text, ...local].filter(Boolean).join("\n\n") : "";
+    let task = msg ? [reply + msg.text, ...local].filter(Boolean).join("\n\n") : "";
     const p = msg ? { id: `pending-${msg.id}`, text: msg.text, replyTo: msg.quote ? excerpt(msg.quote.text, 80) : null, files: msg.files.filter((f) => !f.image).map((f) => f.name),
       paths: msg.files.filter((f) => f.image).map((f) => f.path), at: Date.now(), sent: task, match: norm(msg.text).slice(0, 60) || null } : { failed: null };
     if (msg) this.pending.push(p);
@@ -1753,6 +1816,11 @@ export default class Chat extends View {
     this.phase = "starting";
     cx.notify();
     cx.spawn(async (cx) => {
+      if (msg) {
+        const spoken = await this.spoken(msg).catch(() => msg.text);
+        task = [reply + spoken, ...local].filter(Boolean).join("\n\n");
+        p.sent = task;
+      }
       // Chosen settings (the New space dialog, props.settings): the template's words with that
       // agent and its flags, as a one-off template (as restart.sh does), written beside the
       // template on the machine it runs on. There, an agent that isn't installed leaves the
@@ -1776,6 +1844,13 @@ export default class Chat extends View {
         const own = /^command:[ \t]*(.+)$/m.exec(head?.[1] ?? "")?.[1]?.trim();
         const cmd = st?.agent && there ? agent.argvFor(st, { agent: null, argv: [] }).argv.map(q).join(" ") : own;
         if (!who) who = String(cmd || own || "").trim().split(/\s+/)[0]?.split("/").pop() || "";
+        if ((template === "assistant" || template === "coordinator") && body.trim()) {
+          // A space's own orchestrator text replaces the template. Otherwise the template is the prompt.
+          let cfg = null;
+          try { cfg = JSON.parse((await readTextFile(dirs().settings).catch(() => null)) || "null"); } catch {}
+          const custom = modeSet(MODE_DEFAULT, cfg, space?.id);
+          if (typeof custom === "string" && custom.trim()) body = `${custom.trim()}\n`;
+        }
         if (body.trim() && cmd) {
           words = body.trim();
           oneOff = `herdr-${template}-${Date.now().toString(36)}`;
@@ -1908,6 +1983,7 @@ export default class Chat extends View {
     }));
   }
 
+  // Open a place picker under the chip that was pressed (space / branch / machine).
   openPlaceBit(kind, at, cx) {
     const p = this.place ?? {};
     const looks = shared("spaces-chat")?.machines ?? {};
@@ -2295,8 +2371,39 @@ export default class Chat extends View {
   // The agent ended: its pane would have closed, so this one does.
   closeSelf() {
     if (this.inner) { backToTasks(); return; }
-    const mine = this.myPane() ?? this.lastPane;
+    // Focused chat pane last: the person just clicked Close chat on the notice they're looking at.
+    const focus = focused()?.pane;
+    const mine = this.myPane()
+      ?? (focus && panes().some((p) => p.pane === focus && p.mod === "chat") ? focus : null);
     if (mine) run("pane.close", { pane: mine });
+  }
+
+  // Chat ⇄ Terminal recreates the pane with only { terminal }: put role/slot back from the agent's labels.
+  restoreCoordinator() {
+    if (this.thread || this.inner) return;
+    if (this.role !== "coordinator" && this.t?.labels?.["herdr.role"] !== "coordinator") return;
+    this.role = "coordinator";
+    if (!this.slot) this.slot = this.t?.labels?.["herdr.chat.slot"] || null;
+    this.rememberSlot();
+  }
+
+  // Keep coordinator.slots pointing at this chat pane after Chat ⇄ Terminal (props lose role/slot).
+  rememberSlot() {
+    if (!this.slot || this.thread || this.inner) return;
+    const pane = this.myPane();
+    if (!pane) return;
+    const tab = panes().find((p) => p.pane === pane)?.tab ?? this.slotRec()?.tab ?? focused()?.tab ?? null;
+    const space = props()?.space ?? this.slotRec()?.space ?? this.t?.labels?.["herdr.coordinator.space"] ?? null;
+    const folder = props()?.folder ?? this.slotRec()?.folder ?? null;
+    const cur = shared("coordinator.slots") ?? {};
+    const prev = cur[this.slot] ?? {};
+    if (prev.pane === pane && prev.tab === tab && prev.space === (space ?? prev.space)) return;
+    setShared("coordinator.slots", { ...cur, [this.slot]: {
+      space: space ?? prev.space ?? null,
+      tab: tab ?? prev.tab ?? null,
+      pane,
+      folder: folder ?? prev.folder ?? null,
+    } });
   }
 
   // ---- message actions ----------------------------------------------------------------------
@@ -4232,6 +4339,124 @@ export default class Chat extends View {
     if (this.pinned) this.stick = true;
   }
 
+  // The mode instruction that applies here (a space's text, else Everywhere's, else the shipped file),
+  // in front of the person's words. The bubble keeps the words alone.
+  async spoken(msg) {
+    const id = MODE_ORDER.includes(msg?.mode) ? msg.mode : MODE_DEFAULT;
+    // Orchestrator is the prompt the assistant was started with. The message stays the person's words.
+    if (id === MODE_DEFAULT) return msg?.text ?? "";
+    await this.ensureModes();
+    let cfg = null;
+    try { cfg = JSON.parse(await readTextFile(dirs().settings) || "null"); } catch {}
+    const scope = props()?.space ?? this.slotRec()?.space ?? null;
+    return withMode(msg?.text ?? "", id, modeBody(id, { defaults: this.modeDefaults, cfg, scope }));
+  }
+
+  async ensureModes() {
+    if (this.modeDefaults) return;
+    const dir = `${appHome()}/mods/chat/modes`;
+    const defaults = {};
+    for (const id of MODE_ORDER) {
+      if (id === MODE_DEFAULT) continue;
+      defaults[id] = parseMode(await readTextFile(`${dir}/${id}.md`).catch(() => "")).body;
+    }
+    this.modeDefaults = defaults;
+  }
+
+  // Claude's MCP servers for this space's folder, names and on/off only.
+  loadMcp(cx) {
+    this.mcpErr = null;
+    cx.spawn(async (cx) => {
+      const rec = this.slotRec();
+      const space = spaces().find((x) => x.id === (props()?.space ?? rec?.space));
+      const machine = space?.machine ?? this.machine ?? null;
+      const folder = props()?.folder ?? rec?.folder ?? space?.folder ?? "";
+      const on = machine ? { on: machine } : {};
+      const r = await exec("python3", ["-c", MCP_PY, "list", folder], on).catch((e) => ({ code: 1, stderr: String(e?.message ?? e), stdout: "" }));
+      let data = null;
+      try { data = JSON.parse(r?.stdout || "null"); } catch {}
+      if (r?.code !== 0 || !data?.ok) { this.mcpRows = []; this.mcpErr = "Couldn't read MCP settings."; }
+      else this.mcpRows = data.servers;
+      cx.notify();
+    });
+  }
+
+  toggleMcp(name, cx) {
+    cx.spawn(async (cx) => {
+      const rec = this.slotRec();
+      const space = spaces().find((x) => x.id === (props()?.space ?? rec?.space));
+      const machine = space?.machine ?? this.machine ?? null;
+      const folder = props()?.folder ?? rec?.folder ?? space?.folder ?? "";
+      const on = machine ? { on: machine } : {};
+      const r = await exec("python3", ["-c", MCP_PY, "toggle", folder, name], on).catch((e) => ({ code: 1, stderr: String(e?.message ?? e), stdout: "" }));
+      let data = null;
+      try { data = JSON.parse(r?.stdout || "null"); } catch {}
+      if (r?.code !== 0 || !data?.ok) this.mcpErr = "Couldn't read MCP settings.";
+      else { this.mcpRows = data.servers; this.mcpErr = null; }
+      cx.notify();
+    });
+  }
+
+  // The + menu, above the box: modes, Attach, and MCP. Search filters the rows.
+  plusMenu(t) {
+    if (this.plus === "mcp") return this.mcpMenu(t);
+    const q = this.plusBox.value().trim().toLowerCase();
+    const hit = (...words) => !q || words.some((w) => String(w).toLowerCase().includes(q));
+    const modes = MODE_ORDER.filter((id) => hit(MODE_META[id].name, MODE_META[id].description));
+    const icons = { orchestrator: "mods/chat/git-fork.svg", plan: "mods/chat/file.svg", debug: "mods/chat/search.svg", ask: "mods/chat/message.svg" };
+    const row = (id, icon, title, about, on, fn, star = false) => h_flex().id(id).h(32).px(8).gap(10).items_center().rounded(6).cursor_pointer()
+      .when(on, (el) => el.bg(t.selected))
+      .hover((s) => s.bg(on ? t.selected : t.hover))
+      .on_click((_e, cx) => { cx.stop_propagation(); fn(cx); cx.notify(); })
+      .child(svg(icon).size(14).flex_none().text_color(t.muted))
+      .when(star, (el) => el.child(div().flex_none().text_size(12).text_color(t.accent).child("★")))
+      .child(div().flex_none().text_size(12.5).font_medium().text_color(t.foreground).child(tr(title)))
+      .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(t.dim).child(tr(about)))
+      .when(on, (el) => el.child(svg("mods/chat/check.svg").size(12).flex_none().text_color(t.muted)));
+    return v_flex().id("chat-plus").w_full().mb(6).p(6).gap(2).rounded(12).border_1().border_color(t.border).bg(t.popover).shadow_lg()
+      .on_key_down((e, cx) => { if (e.key === "escape") { this.plus = null; cx.stop_propagation(); cx.notify(); } })
+      .child(h_flex().h(32).px(8).gap(8).items_center()
+        .child(svg("mods/chat/search.svg").size(14).flex_none().text_color(t.dim))
+        .child(Input.new(this.plusBox).flex_1().text_size(13).text_color(t.foreground)))
+      .children(modes.map((id) => row(`mode-${id}`, icons[id], MODE_META[id].name, MODE_META[id].description, this.mode === id, () => { this.mode = id; this.plus = null; this.box.focus(); }, Boolean(MODE_META[id].star))))
+      .when(hit("Attach", "MCP"), (el) => el.child(div().h(1).my(4).bg(t.border)))
+      .when(hit("Attach"), (el) => el.child(row("plus-attach", "mods/chat/paperclip.svg", "Attach", "", false, (cx) => { this.plus = null; this.pickFiles(cx); })))
+      .when(hit("MCP"), (el) => el.child(h_flex().id("plus-mcp").h(32).px(8).gap(10).items_center().rounded(6).cursor_pointer()
+        .hover((s) => s.bg(t.hover))
+        .on_click((_e, cx) => { cx.stop_propagation(); this.plus = "mcp"; this.mcpNote = false; this.loadMcp(cx); cx.notify(); })
+        .child(div().flex_1().text_size(12.5).font_medium().text_color(t.foreground).child(tr("MCP")))
+        .child(svg("mods/chat/arrow-right.svg").size(14).flex_none().text_color(t.dim))));
+  }
+
+  mcpMenu(t) {
+    const q = this.mcpBox.value().trim().toLowerCase();
+    const rows = (this.mcpRows ?? []).filter((s) => !q || s.name.toLowerCase().includes(q));
+    const back = div().id("mcp-back").size(22).flex_none().flex().items_center().justify_center().rounded(6).cursor_pointer()
+      .text_color(t.dim).hover((s) => s.bg(t.hover).text_color(t.foreground))
+      .on_click((_e, cx) => { cx.stop_propagation(); this.plus = "menu"; cx.notify(); })
+      .child(svg("mods/chat/chevron-up.svg").size(14));
+    return v_flex().id("chat-mcp").w_full().mb(6).p(6).gap(2).rounded(12).border_1().border_color(t.border).bg(t.popover).shadow_lg()
+      .on_key_down((e, cx) => { if (e.key === "escape") { this.plus = "menu"; cx.stop_propagation(); cx.notify(); } })
+      .child(h_flex().h(32).px(4).gap(8).items_center()
+        .child(tr(back))
+        .child(Input.new(this.mcpBox).flex_1().text_size(13).text_color(t.foreground))
+        .child(div().id("mcp-manage").h(22).px(8).flex_none().items_center().rounded(6).cursor_pointer().text_size(12).text_color(t.muted)
+          .hover((s) => s.bg(t.hover).text_color(t.foreground))
+          .on_click((_e, cx) => { cx.stop_propagation(); this.mcpNote = !this.mcpNote; cx.notify(); })
+          .child(tr("Manage"))))
+      .when(this.mcpRows === null, (el) => el.child(div().px(8).py(8).text_size(12).text_color(t.dim).child(tr("Loading…"))))
+      .when(Boolean(this.mcpErr), (el) => el.child(div().px(8).py(6).text_size(12).text_color(t.blocked).child(tr(this.mcpErr))))
+      .when(this.mcpRows !== null && !rows.length && !this.mcpErr, (el) => el.child(div().px(8).py(8).text_size(12).text_color(t.dim).child(tr("No MCP servers configured."))))
+      .children(rows.map((s) => h_flex().id(`mcp-${s.name}`).h(32).px(8).gap(10).items_center().rounded(6)
+        .child(div().flex_1().min_w(0).truncate().text_size(12.5).text_color(t.foreground).child(s.name + ""))
+        .child(div().id(`mcp-sw-${s.name.replace(/[^A-Za-z0-9_-]/g, "-")}`).w(28).h(16).flex().flex_none().px(2).items_center().rounded(8).cursor_pointer()
+          .bg(s.on ? t.accent : t.raised)
+          .when(s.on, (el) => el.justify_end())
+          .on_click((_e, cx) => { cx.stop_propagation(); this.toggleMcp(s.name, cx); })
+          .child(div().size(12).rounded(6).bg(s.on ? t.background : t.dim)))))
+      .when(this.mcpNote, (el) => el.child(div().px(8).pt(6).text_size(12).text_color(t.dim).child(tr("These switches apply the next time the assistant starts."))));
+  }
+
   // The desktop's own file picker (attach.pick(): xdg-desktop-portal's, or macOS's own): the chosen files join
   // the message as tiles, as a drop or a paste makes them.
   pickFiles(cx) {
@@ -4392,6 +4617,7 @@ export default class Chat extends View {
     const sel = Math.min(this.slashSel, Math.max(0, list.length - 1));
     return div().flex_none().w_full().max_w(COLUMN + 28).mx_auto().px(14).pt(home ? 0 : 8)
       .when(home, (el) => el.child(this.freshMeta(t)))
+      .when(Boolean(this.plus), (el) => el.child(this.plusMenu(t)))
       .child(v_flex().id("chat-composer").w_full().rounded(home ? 12 : 10).border_1()
       // Esc stops a working agent while the box is empty and nothing is open over it.
       .key_context([list.length ? "chat_slash" : recallable ? "chat_recall" : "chat_composer",
@@ -4417,6 +4643,7 @@ export default class Chat extends View {
           if (this.recallStep(k === "up" ? 1 : -1)) { cx.stop_propagation(); cx.notify(); }
           return;
         }
+        if (k === "escape" && this.plus) { this.plus = null; cx.stop_propagation(); cx.notify(); return; }
         if (k === "escape" && this.quote) { this.quote = null; cx.stop_propagation(); cx.notify(); return; }
         // Enter sends, before the textarea makes it a new line; Shift+Enter stays a new line.
         if (k !== "enter" || m.shift) return;
@@ -4450,7 +4677,14 @@ export default class Chat extends View {
       .when(rec !== "idle", (el) => el.child(this.recordingRow(t)))
       .when(rec === "idle", (el) => el.child(h_flex().h(36).pl(6).pr(6).gap(4).items_center()
         // Attach on the left, as ChatGPT and Claude have it: the desktop's file picker.
-        .child(this.round("chat-attach", "mods/chat/plus.svg", t, "ghost", (cx) => this.pickFiles(cx)))
+        .child(this.round("chat-attach", "mods/chat/plus.svg", t, "ghost", (cx) => {
+          this.plus = this.plus ? null : "menu";
+          if (this.plus) this.plusBox.focus();
+        }))
+        .when(this.mode !== MODE_DEFAULT, (el) => el.child(div().id("chat-mode").h(22).px(8).flex_none().items_center().rounded(6)
+          .bg(t.raised).text_size(12).text_color(t.foreground).cursor_pointer()
+          .on_click((_e, cx) => { cx.stop_propagation(); this.plus = this.plus ? null : "menu"; cx.notify(); })
+          .child(tr(MODE_META[this.mode]?.name ?? "Orchestrator"))))
         .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(t.blocked).child(tr(rec === "idle" ? this.dict.error ?? "" : "")))
         .when(Boolean(this.addr), (el) => el.children(this.pickParts(t, true)))
         .when(!this.addr && this.phase === "fresh" && Boolean(this.choice?.sel) && Boolean(cx), (el) => el.child(this.freshPick(t, cx)))
@@ -4533,12 +4767,20 @@ export default class Chat extends View {
   }
 
   myPane() {
-    if (!this.addr && this.role) return this.slotPane();
-    // A thread's pane is the one its opener recorded for this worker (openThread()).
     if (this.thread) return threadOf(this.addr);
+    // Herdr hands every pane content mod its own id as props.pane (as file-editor and headers do).
+    // Prefer it: after the agent ends its herdr.chat label is gone, and Close chat must still find us.
+    const own = props()?.pane;
+    if (own && panes().some((p) => p.pane === own && p.mod === "chat")) {
+      this.lastPane = own;
+      return own;
+    }
+    if (!this.addr && this.role) return this.slotPane() ?? this.lastPane ?? null;
     const c = chatPane(terminals().find((x) => x.address === this.addr));
     if (c && panes().some((p) => p.pane === c && p.mod === "chat")) this.lastPane = c;
-    return c || (this.swapping ? this.lastPane : null);
+    // Always keep lastPane / the slot's pane as a fallback (not only while swapping): a dead agent's
+    // terminal leaves the list, and without that Close chat and focus checks no-op.
+    return c || this.lastPane || this.slotPane() || null;
   }
 
   // One copy of Herdr's live lists for the whole render (live.js): a render past Herdr's 50 ms
@@ -4621,6 +4863,12 @@ export default class Chat extends View {
     if (sr && pk && sr.pane === pk && sr.at !== this.sessionReqAt && Date.now() - sr.at < 5000) {
       this.sessionReqAt = sr.at;
       cx.timer.after(0, (cx) => { this.switchSession(sr.session, cx); cx.notify(); });
+    }
+    // Branch checkout from the empty composer's place picker (place.js): refresh the label.
+    const pr = shared("chat.placereq");
+    if (pr && pk && pr.pane === pk && pr.at !== this.placeReqAt && Date.now() - pr.at < 5000) {
+      this.placeReqAt = pr.at;
+      if (pr.branch) this.place = { ...(this.place ?? {}), branch: pr.branch };
     }
     // The header's Terminal on a chat with no agent yet (pane-chat): start it, then show its
     // terminal. Shared "chat.startreq" = { pane, at }.

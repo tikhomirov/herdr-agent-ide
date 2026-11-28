@@ -27,6 +27,8 @@ from .autopilot import cmd_autopilot, cmd_complete, cmd_progress
 from .flags import cmd_flags
 from .home import cmd_home
 from .assistant_settings import cmd_session_note
+from .habits import cmd_habits
+from .history import cmd_history, DEFAULT_LIMIT, MAX_LIMIT
 from .feedback import cmd_feedback
 from .sandbox import cmd_sandbox
 
@@ -517,6 +519,38 @@ def main():
     c = sub.add_parser("_session-note")  # the chat's SessionStart hook (mods/chat/session-note.sh): an Assistant's extra words
     c.add_argument("terminal")
     c.set_defaults(fn=cmd_session_note, json=False)
+    c = sub.add_parser("habits", help="this folder's Assistant habits file (~/.local/share/herdr-ide/memory/<slug>.md): print it, "
+                      "print --path, or replace it (--write from stdin, or --from <file>; empty removes it)")
+    c.add_argument("--folder", help="the project folder (default: here)")
+    c.add_argument("--path", action="store_true", help="print only the habits file path")
+    c.add_argument("--write", action="store_true", help="replace the file with stdin (empty removes it)")
+    c.add_argument("--from", dest="from_file", metavar="FILE", help="replace the file with FILE's contents (for callers without stdin)")
+    c.add_argument("--json", action="store_true")
+    c.set_defaults(fn=cmd_habits)
+    hs = sub.add_parser("history", help="this folder's Assistant dialogue history "
+                        "(~/.local/share/herdr-ide/history/<slug>.sqlite): append, get one message, or FTS search "
+                        "(snippets only, hard LIMIT)").add_subparsers(dest="history")
+    c = hs.add_parser("append", help="record one user|assistant turn (dedupe on --source)")
+    c.add_argument("--folder", help="the project folder (default: here)")
+    c.add_argument("--role", required=True, choices=["user", "assistant"])
+    c.add_argument("--text", help="message text")
+    c.add_argument("--from", dest="from_file", metavar="FILE", help="read text from FILE (for callers without long argv)")
+    c.add_argument("--source", required=True, help="dedupe key (session path # uuid/id)")
+    c.add_argument("--at", type=int, help="unix ms (default: now)")
+    c.add_argument("--json", action="store_true")
+    c.set_defaults(fn=cmd_history)
+    c = hs.add_parser("get", help="one message by id (hN)")
+    c.add_argument("id", help="message id (h12 or 12)")
+    c.add_argument("--folder", help="the project folder (default: here)")
+    c.add_argument("--json", action="store_true")
+    c.set_defaults(fn=cmd_history)
+    c = hs.add_parser("search", help="FTS search; returns id/at/role/snippet only")
+    c.add_argument("query", help="search words")
+    c.add_argument("--folder", help="the project folder (default: here)")
+    c.add_argument("--limit", type=int, default=DEFAULT_LIMIT,
+                   help=f"max rows (default {DEFAULT_LIMIT}, max {MAX_LIMIT})")
+    c.add_argument("--json", action="store_true")
+    c.set_defaults(fn=cmd_history)
     c = sub.add_parser("_hold-news")  # feedback's report, queued for its Assistant in the background (feedback.queue_news)
     c.add_argument("to")
     c.add_argument("text")

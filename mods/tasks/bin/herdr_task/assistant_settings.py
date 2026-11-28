@@ -183,18 +183,28 @@ def notice(changed):
 
 def session_note(terminal):
     """What an Assistant's new session is told: its settings block, then the Reactions guide (when
-    and how with them on, never with them off); any other agent only the Reactions words
-    (reactions.agent_note); "" outside Herdr. Notes on its terminal what it was told."""
+    and how with them on, never with them off), then its project habits (habits.py); any other
+    agent only the Reactions words (reactions.agent_note); "" outside Herdr. Notes on its terminal
+    what it was told."""
     k = hc_json("get", terminal) if terminal else None
     if not k:
         return ""
     if not is_coordinator(k):
         return reactions.agent_note(terminal, k)
+    from . import habits
     rs = rows(space_of(k))
     on = next(r for r in rs if r["key"] == "reactions")["value"] == "on"
     run(["hc", "label", terminal, f"{LABEL}={digest(rs)}"])
     run(["hc", "label", terminal, f"{reactions.LABEL}={'on' if on else 'off'}"])
-    return block(rs) + "\n" + (reactions.GUIDE if on else reactions.OFF)
+    out = block(rs) + "\n" + (reactions.GUIDE if on else reactions.OFF)
+    hb = habits.block(habits.folder_of(k))
+    if hb:
+        out += "\n" + hb
+    # Project dialogue memory (history.py): search/get; never read the sqlite file by hand.
+    out += ("\nYour dialogue history: `herdr-task history search \"…\"` (snippets, LIMIT) and "
+            "`herdr-task history get hN`; when saving a habit from their words, set `from: hN` of "
+            "their message plus `added`.")
+    return out
 
 
 def cmd_session_note(args):
