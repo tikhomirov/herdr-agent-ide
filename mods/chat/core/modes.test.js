@@ -3,30 +3,40 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
-import { MODE_ORDER, parseMode, modeBody, withMode, applyMark } from "./modes.js";
+import { MODE_ORDER, MODE_DEFAULT, MODE_META, parseMode, modeBody, withMode, applyMark, normalizeMode } from "./modes.js";
 
-const dir = path.join(path.dirname(fileURLToPath(import.meta.url)), "../modes");
+const templates = path.join(path.dirname(fileURLToPath(import.meta.url)), "../../../templates");
 
-test("each extra mode has a name and an instruction", async () => {
+test("each agent has meta and a template with an instruction", async () => {
   const defaults = {};
-  for (const id of MODE_ORDER.filter((id) => id !== "orchestrator")) {
-    const parsed = parseMode(await readFile(path.join(dir, `${id}.md`), "utf8"));
-    assert.ok(parsed.name, id);
-    assert.ok(parsed.description, id);
-    assert.ok(parsed.body.length > 80, id);
+  for (const id of MODE_ORDER) {
+    const meta = MODE_META[id];
+    assert.ok(meta?.name, id);
+    assert.ok(meta?.description, id);
+    assert.ok(meta?.file, id);
+    assert.ok(meta?.color, id);
+    const parsed = parseMode(await readFile(path.join(templates, meta.file), "utf8"));
+    assert.ok(parsed.body.length > 40, id);
     defaults[id] = parsed.body;
   }
   assert.equal(modeBody("ask", { defaults }), defaults.ask);
-  assert.equal(MODE_ORDER[0], "orchestrator");
+  assert.equal(MODE_ORDER[0], "coordinator");
+  assert.equal(MODE_DEFAULT, "coordinator");
 });
 
-test("a space's text wins, and an empty one is kept", () => {
-  const defaults = { ask: "shipped", plan: "plan" };
-  const cfg = { everywhere: { modes: { ask: "everywhere" } }, spaces: { "s1": { modes: { ask: "space", plan: "" } } } };
-  assert.equal(modeBody("ask", { defaults, cfg, scope: "s1" }), "space");
-  assert.equal(modeBody("plan", { defaults, cfg, scope: "s1" }), "");
-  assert.equal(modeBody("ask", { defaults, cfg, scope: "other" }), "everywhere");
-  assert.equal(modeBody("debug", { defaults, cfg, scope: "s1" }), "");
+test("legacy mode ids map to the unified list", () => {
+  assert.equal(normalizeMode("orchestrator"), "coordinator");
+  assert.equal(normalizeMode("plan"), "planner");
+  assert.equal(normalizeMode("debug"), "debugger");
+  assert.equal(normalizeMode("ask"), "ask");
+  assert.equal(normalizeMode("nope"), "coordinator");
+});
+
+test("modeBody uses template defaults only", () => {
+  const defaults = { ask: "shipped", planner: "plan" };
+  assert.equal(modeBody("ask", { defaults, cfg: { everywhere: { modes: { ask: "everywhere" } } }, scope: "s1" }), "shipped");
+  assert.equal(modeBody("plan", { defaults }), "plan");
+  assert.equal(modeBody("debug", { defaults }), "");
 });
 
 test("the mark bar wraps a selection and takes the same mark off", () => {
@@ -47,9 +57,11 @@ test("the mark bar wraps a selection and takes the same mark off", () => {
   assert.equal(heading.next, "## Title");
 });
 
-test("withMode puts the instruction in front and leaves an empty one off", () => {
-  assert.equal(withMode("hello", "plan", "  Do not edit.  "), `<hc mode="plan">\nDo not edit.\n</hc>\n\nhello`);
+test("withMode puts the instruction in front and leaves coordinator alone", () => {
+  assert.equal(withMode("hello", "planner", "  Do not edit.  "), `<hc mode="planner">\nDo not edit.\n</hc>\n\nhello`);
   assert.equal(withMode("hello", "ask", "  "), "hello");
+  assert.equal(withMode("hello", "coordinator", "The whole coordinator prompt."), "hello");
   assert.equal(withMode("hello", "orchestrator", "The whole coordinator prompt."), "hello");
+  assert.equal(withMode("hello", "plan", "Do not edit."), `<hc mode="planner">\nDo not edit.\n</hc>\n\nhello`);
   assert.equal(withMode("hello", "nope", "Talk."), "hello");
 });

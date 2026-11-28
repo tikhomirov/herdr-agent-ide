@@ -69,7 +69,7 @@ import { markRead, onScreen, unread } from "./unread.js";
 import { notifies } from "./notify.js";
 import { ScreenWatch, screenStrips, openCard, cardsOf, starting, cliOf } from "./screens.js";
 import { trustFolder, trustKeys } from "./core/trust.js";
-import { MODE_ORDER, MODE_DEFAULT, MODE_META, parseMode, modeBody, modeSet, withMode } from "./core/modes.js";
+import { MODE_ORDER, MODE_DEFAULT, MODE_META, parseMode, modeBody, withMode, normalizeMode } from "./core/modes.js";
 import { MCP_PY } from "./core/mcp.js";
 import { dayLabel, dayOf } from "./days.js";
 import { CallScreen } from "./call-screen.js";
@@ -397,7 +397,7 @@ export default class Chat extends View {
     this.mode = MODE_DEFAULT;
     this.modeDefaults = null;
     this.plus = null;
-    this.plusBox = InputState.new({ placeholder: tr("Search modes") });
+    this.plusBox = InputState.new({ placeholder: tr("Search modes") }); // modes = agents in the + menu
     this.mcpBox = InputState.new({ placeholder: tr("Search MCP") });
     this.plusBox.on("change", (_e, cx) => cx.notify());
     this.mcpBox.on("change", (_e, cx) => cx.notify());
@@ -1844,13 +1844,7 @@ export default class Chat extends View {
         const own = /^command:[ \t]*(.+)$/m.exec(head?.[1] ?? "")?.[1]?.trim();
         const cmd = st?.agent && there ? agent.argvFor(st, { agent: null, argv: [] }).argv.map(q).join(" ") : own;
         if (!who) who = String(cmd || own || "").trim().split(/\s+/)[0]?.split("/").pop() || "";
-        if ((template === "assistant" || template === "coordinator") && body.trim()) {
-          // A space's own orchestrator text replaces the template. Otherwise the template is the prompt.
-          let cfg = null;
-          try { cfg = JSON.parse((await readTextFile(dirs().settings).catch(() => null)) || "null"); } catch {}
-          const custom = modeSet(MODE_DEFAULT, cfg, space?.id);
-          if (typeof custom === "string" && custom.trim()) body = `${custom.trim()}\n`;
-        }
+        // Prompt comes from templates/<role>.md (Edit prompt in Settings › Agents).
         if (body.trim() && cmd) {
           words = body.trim();
           oneOff = `herdr-${template}-${Date.now().toString(36)}`;
@@ -4339,26 +4333,25 @@ export default class Chat extends View {
     if (this.pinned) this.stick = true;
   }
 
-  // The mode instruction that applies here (a space's text, else Everywhere's, else the shipped file),
-  // in front of the person's words. The bubble keeps the words alone.
+  // The mode instruction from templates/<agent>.md in front of the person's words.
+  // The bubble keeps the words alone. Mode never switches the dialog's model.
   async spoken(msg) {
-    const id = MODE_ORDER.includes(msg?.mode) ? msg.mode : MODE_DEFAULT;
-    // Orchestrator is the prompt the assistant was started with. The message stays the person's words.
+    const id = normalizeMode(msg?.mode);
+    // Coordinator is the prompt the assistant was started with. The message stays the person's words.
     if (id === MODE_DEFAULT) return msg?.text ?? "";
     await this.ensureModes();
-    let cfg = null;
-    try { cfg = JSON.parse(await readTextFile(dirs().settings) || "null"); } catch {}
-    const scope = props()?.space ?? this.slotRec()?.space ?? null;
-    return withMode(msg?.text ?? "", id, modeBody(id, { defaults: this.modeDefaults, cfg, scope }));
+    return withMode(msg?.text ?? "", id, modeBody(id, { defaults: this.modeDefaults }));
   }
 
   async ensureModes() {
     if (this.modeDefaults) return;
-    const dir = `${appHome()}/mods/chat/modes`;
+    const dir = dirs().templates;
     const defaults = {};
     for (const id of MODE_ORDER) {
       if (id === MODE_DEFAULT) continue;
-      defaults[id] = parseMode(await readTextFile(`${dir}/${id}.md`).catch(() => "")).body;
+      const file = MODE_META[id]?.file;
+      if (!file) continue;
+      defaults[id] = parseMode(await readTextFile(`${dir}/${file}`).catch(() => "")).body;
     }
     this.modeDefaults = defaults;
   }
@@ -4397,18 +4390,18 @@ export default class Chat extends View {
     });
   }
 
-  // The + menu, above the box: modes, Attach, and MCP. Search filters the rows.
+  // The + menu, above the box: agent modes (same list as Settings › Agents), Attach, and MCP.
+  // Picking a mode only wraps the next message with that agent's template prompt; model stays.
   plusMenu(t) {
     if (this.plus === "mcp") return this.mcpMenu(t);
     const q = this.plusBox.value().trim().toLowerCase();
     const hit = (...words) => !q || words.some((w) => String(w).toLowerCase().includes(q));
     const modes = MODE_ORDER.filter((id) => hit(MODE_META[id].name, MODE_META[id].description));
-    const icons = { orchestrator: "mods/chat/git-fork.svg", plan: "mods/chat/file.svg", debug: "mods/chat/search.svg", ask: "mods/chat/message.svg" };
-    const row = (id, icon, title, about, on, fn, star = false) => h_flex().id(id).h(32).px(8).gap(10).items_center().rounded(6).cursor_pointer()
+    const row = (id, icon, title, about, on, fn, star = false, color = null) => h_flex().id(id).h(32).px(8).gap(10).items_center().rounded(6).cursor_pointer()
       .when(on, (el) => el.bg(t.selected))
       .hover((s) => s.bg(on ? t.selected : t.hover))
       .on_click((_e, cx) => { cx.stop_propagation(); fn(cx); cx.notify(); })
-      .child(svg(icon).size(14).flex_none().text_color(t.muted))
+      .child(svg(icon).size(14).flex_none().text_color(color || t.muted))
       .when(star, (el) => el.child(div().flex_none().text_size(12).text_color(t.accent).child("★")))
       .child(div().flex_none().text_size(12.5).font_medium().text_color(t.foreground).child(tr(title)))
       .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(t.dim).child(tr(about)))
@@ -4418,7 +4411,11 @@ export default class Chat extends View {
       .child(h_flex().h(32).px(8).gap(8).items_center()
         .child(svg("mods/chat/search.svg").size(14).flex_none().text_color(t.dim))
         .child(Input.new(this.plusBox).flex_1().text_size(13).text_color(t.foreground)))
-      .children(modes.map((id) => row(`mode-${id}`, icons[id], MODE_META[id].name, MODE_META[id].description, this.mode === id, () => { this.mode = id; this.plus = null; this.box.focus(); }, Boolean(MODE_META[id].star))))
+      .children(modes.map((id) => {
+        const meta = MODE_META[id];
+        return row(`mode-${id}`, meta.icon, meta.name, meta.description, this.mode === id,
+          () => { this.mode = id; this.plus = null; this.box.focus(); }, Boolean(meta.star), meta.color);
+      }))
       .when(hit("Attach", "MCP"), (el) => el.child(div().h(1).my(4).bg(t.border)))
       .when(hit("Attach"), (el) => el.child(row("plus-attach", "mods/chat/paperclip.svg", "Attach", "", false, (cx) => { this.plus = null; this.pickFiles(cx); })))
       .when(hit("MCP"), (el) => el.child(h_flex().id("plus-mcp").h(32).px(8).gap(10).items_center().rounded(6).cursor_pointer()
@@ -4681,10 +4678,12 @@ export default class Chat extends View {
           this.plus = this.plus ? null : "menu";
           if (this.plus) this.plusBox.focus();
         }))
-        .when(this.mode !== MODE_DEFAULT, (el) => el.child(div().id("chat-mode").h(22).px(8).flex_none().items_center().rounded(6)
+        .when(this.mode !== MODE_DEFAULT, (el) => el.child(h_flex().id("chat-mode").h(22).px(8).gap(6).flex_none().items_center().rounded(6)
           .bg(t.raised).text_size(12).text_color(t.foreground).cursor_pointer()
           .on_click((_e, cx) => { cx.stop_propagation(); this.plus = this.plus ? null : "menu"; cx.notify(); })
-          .child(tr(MODE_META[this.mode]?.name ?? "Orchestrator"))))
+          .child(svg(MODE_META[this.mode]?.icon ?? "mods/chat/message.svg").size(12).flex_none()
+            .text_color(MODE_META[this.mode]?.color || t.muted))
+          .child(tr(MODE_META[this.mode]?.name ?? "Coordinator"))))
         .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(t.blocked).child(tr(rec === "idle" ? this.dict.error ?? "" : "")))
         .when(Boolean(this.addr), (el) => el.children(this.pickParts(t, true)))
         .when(!this.addr && this.phase === "fresh" && Boolean(this.choice?.sel) && Boolean(cx), (el) => el.child(this.freshPick(t, cx)))

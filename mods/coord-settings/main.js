@@ -16,7 +16,7 @@
 
 import { tr, trf } from "./i18n.js";
 import { View, div, svg } from "gpui-kit";
-import { v_flex, h_flex, Scrollbar, TextareaState, Textarea, InputState, Input, EditorState, Editor } from "gpui-base";
+import { v_flex, h_flex, Scrollbar, TextareaState, Textarea, InputState, Input } from "gpui-base";
 import { props, theme, machines, home, exec, readTextFile, writeTextFile, closeOverlay, openOverlay, shared, appHome, settings } from "herdr";
 import { spaces, inRender } from "./live.js";
 import { keepKeys, dropKeys } from "./keyholder.js";
@@ -48,8 +48,6 @@ const HOLDER = "dialog:coord-settings";
 import { SECTIONS, ROLES, NOTES, MERGE, MUST_FIX, ROUNDS, ARCHIVE, ABOUT, BACKUP, REACTIONS, upgradeReactions, NOTIFY_ABOUT, TITLE, SPACE_TITLE,
   EVERYWHERE, CHANGED_HERE, RESET, EDIT_INSTRUCTIONS, USE_OTHER_CLI, LOADING_AGENTS, SAVED, sameAs as sameAsWords,
   spacesOwn, otherCliWords, backupProblem, notifyMachineAbout, machineLabel, TASK_ROWS, LEVEL, HABITS_ABOUT, HABITS as HABITS_W } from "./core/settings.js";
-import { MODE_ORDER, MODE_DEFAULT, MODE_META, MODE_ABOUT, parseMode, modeBody, applyMark } from "./core/modes.js";
-
 const I = (name) => `mods/coord-settings/${name}.svg`;
 const TASK_CLI = () => `${appHome()}/mods/tasks/bin/herdr-task`;
 
@@ -96,7 +94,7 @@ const topicOk = (t) => { const s = String(t || "").trim(); return Boolean(s) && 
 const page = (id) => SECTIONS.find((s) => s.id === id).title;
 const rowTitle = (key) => TASK_ROWS.find(([s, f]) => `${s}.${f}` === key)[2];
 // Pages that moved: older openers still name them.
-const MOVED = { layout: "window", instructions: "agents", automations: "tasks" };
+const MOVED = { layout: "window", instructions: "agents", automations: "tasks", modes: "agents" };
 const TEMPLATES = () => dirs().templates;   // where herdr-core reads them ($XDG_CONFIG_HOME's when set: #1182)
 const CLI_CHECK = () => dirs()["cli-check"];
 const tilde = (p) => (p && p.startsWith(home() + "/") ? "~" + p.slice(home().length) : p ?? "");
@@ -167,27 +165,6 @@ export default class ShepherdrSettings extends View {
       note.box.on("focus", (_e, cx) => { this.noteFocus = n.id; cx.notify(); });
       note.box.on("blur", (_e, cx) => { this.noteFocus = null; this.saveNotes(cx); });
     }
-    // One Markdown editor per agent mode. The text is what applies here; typing writes it for this scope.
-    this.modeTab = MODE_DEFAULT;
-    this.modeDefaults = {};
-    this.modeBoxes = {};
-    const look = theme();
-    const mdBox = () => EditorState.new({
-      language: "markdown", value: "", soft_wrap: true, line_numbers: false, folding: false,
-      font_family: settings()?.font_family, font_size: 12.5,
-      syntax: { keyword: look.ansi5, string: look.ansi2, comment: look.dim, function: look.ansi4, type: look.ansi3, number: look.ansi1, constant: look.ansi6 },
-    });
-    for (const id of MODE_ORDER) {
-      const mode = (this.modeBoxes[id] = {
-        box: mdBox(),
-        saved: "", gen: 0, savedAt: 0,
-      });
-      mode.box.on("change", (_e, cx) => {
-        const gen = ++mode.gen;
-        cx.timer.after(500, (cx) => { if (gen === mode.gen) this.saveModes(cx); });
-      });
-      mode.box.on("blur", (_e, cx) => this.saveModes(cx));
-    }
     // Space's Assistant habits (herdr-task habits): list of {topic, rule, added?, from?}, one file per project folder.
     this.habits = {
       path: "", folder: "", items: [], savedAt: 0, edit: null, confirm: null, err: "",
@@ -202,11 +179,9 @@ export default class ShepherdrSettings extends View {
     this.habits.rule.on("submit", (_e, cx) => this.commitHabit(cx));
     cx.spawn(async (cx) => {
       await this.load();
-      await this.loadModeDefaults();
       try { this.data = await models.loadChoices(null); } catch { this.data = null; }
       this.resetRoles();
       this.resetNotes();
-      this.resetModes();
       if (this.scope) await this.folderOf(this.scope);
       await this.loadHabits();
       cx.notify();
@@ -375,7 +350,7 @@ export default class ShepherdrSettings extends View {
 
   // Into a space's own settings (null: Everywhere's). A page the space doesn't have goes to Agents.
   pickScope(id, cx) {
-    const saving = Promise.all([this.flushNotes(), this.flushModes(), this.flushHabits(), autopilotFlush(this)]);
+    const saving = Promise.all([this.flushNotes(), this.flushHabits(), autopilotFlush(this)]);
     this.scope = id;
     this.listOpen = null;
     this.levelOpen = false;
@@ -388,7 +363,6 @@ export default class ShepherdrSettings extends View {
       await this.load();
       this.resetRoles();
       this.resetNotes();
-      this.resetModes();
       await this.loadHabits();
       cx.notify();
     });
@@ -628,130 +602,12 @@ export default class ShepherdrSettings extends View {
     });
   }
 
-  // Extra modes ship in mods/chat/modes. The orchestrator is the assistant template the coordinator
-  // is given when a chat starts, not a second file.
-  async loadModeDefaults() {
-    const dir = `${appHome()}/mods/chat/modes`;
-    const defaults = {};
-    for (const id of MODE_ORDER) {
-      const file = id === MODE_DEFAULT ? `${dirs().templates}/assistant.md` : `${dir}/${id}.md`;
-      defaults[id] = parseMode(await readTextFile(file).catch(() => "")).body;
-    }
-    this.modeDefaults = defaults;
-  }
-
-  // Everywhere's orchestrator edit is the template itself, so the next start loads these words.
-  async writeAssistant(body) {
-    const path = `${dirs().templates}/assistant.md`;
-    const src = await readTextFile(path).catch(() => "");
-    const head = /^---\r?\n[\s\S]*?\r?\n---\r?\n?/.exec(src ?? "");
-    const file = `${head ? src.slice(0, head[0].length) : "---\nname: assistant\ndescription: Coordinates the work in one Herdr space.\ncommand: claude\n---\n"}${body.trim()}\n`;
-    await writeTextFile(path, file, src ? src : null);
-    this.modeDefaults[MODE_DEFAULT] = body.trim();
-  }
-
-  // What this scope would get without its own text: Everywhere's, or the shipped prompt.
-  inheritedMode(id, scope = this.scope) {
-    if (!scope) return this.modeDefaults[id] ?? "";
-    const cfg = JSON.parse(JSON.stringify(this.cfg ?? {}));
-    if (cfg.spaces?.[scope]?.modes) delete cfg.spaces[scope].modes[id];
-    return modeBody(id, { defaults: this.modeDefaults, cfg, scope });
-  }
-
-  resetModes() {
-    for (const id of MODE_ORDER) {
-      const mode = this.modeBoxes[id];
-      mode.gen = 0;
-      mode.saved = modeBody(id, { defaults: this.modeDefaults, cfg: this.cfg, scope: this.scope });
-      mode.box.set_value(mode.saved);
-    }
-  }
-
-  flushModes(scope = this.scope) {
-    const changed = MODE_ORDER.filter((id) => this.modeBoxes[id].box.value() !== this.modeBoxes[id].saved);
-    if (!changed.length) return (this.writing ?? Promise.resolve()).then(() => []);
-    const values = Object.fromEntries(changed.map((id) => {
-      const mode = this.modeBoxes[id];
-      mode.saved = mode.box.value();
-      return [id, mode.saved];
-    }));
-    const orchestrator = !scope && changed.includes(MODE_DEFAULT) && values[MODE_DEFAULT].trim()
-      && values[MODE_DEFAULT].trim() !== (this.modeDefaults[MODE_DEFAULT] ?? "").trim();
-    this.writing = (orchestrator ? this.writeAssistant(values[MODE_DEFAULT]) : Promise.resolve()).then(() => this.apply((next) => {
-      const tg = this.target(next, scope);
-      const modes = { ...(tg.modes ?? {}) };
-      for (const id of changed) {
-        // The template is the Everywhere copy. A settings copy would be a second prompt.
-        if (id === MODE_DEFAULT && !scope) { delete modes[id]; continue; }
-        if (!values[id].trim() && id === MODE_DEFAULT) { delete modes[id]; continue; }
-        if (values[id] === this.inheritedMode(id, scope)) delete modes[id];
-        else modes[id] = values[id];
-      }
-      if (Object.keys(modes).length) tg.modes = modes;
-      else delete tg.modes;
-    }));
-    return this.writing.then((ok) => (ok ? changed : []));
-  }
-
-  saveModes(cx) {
-    cx.spawn(async (cx) => {
-      const ids = await this.flushModes();
-      const at = Date.now();
-      for (const id of ids) this.modeBoxes[id].savedAt = at;
-      cx.notify();
-      if (ids.length) cx.timer.after(2100, (cx) => cx.notify());
-    });
-  }
-
-  // A bar button: wrap the selection (or the current lines) and keep the keyboard in the editor.
-  markMode(id, kind) {
-    const box = this.modeBoxes[id]?.box;
-    if (!box) return;
-    const range = box.selected_range() ?? { start: box.value().length, end: box.value().length };
-    const hit = applyMark(box.value(), range.start, range.end, kind);
-    box.set_selected_range({ start: hit.from, end: hit.to });
-    box.replace(hit.next);
-    box.set_selected_range({ start: hit.selStart, end: hit.selEnd });
-    box.focus();
-  }
-
-  // Bold, italic, underline and the other marks, over the Markdown editor.
-  modeBar(t, id) {
-    const marks = [
-      ["bold", "B", "Bold", (el) => el.font_weight(700)],
-      ["italic", "I", "Italic", (el) => el.italic()],
-      ["under", "U", "Underline", (el) => el.underline()],
-      ["strike", "S", "Strikethrough", (el) => el.line_through()],
-      ["code", "</>", "Code", null],
-      ["heading", "H", "Heading", null],
-      ["list", "•", "List", null],
-      ["quote", ">", "Quote", null],
-    ];
-    return h_flex().h(32).px(6).gap(2).flex_none().items_center().border_b(1).border_color(t.border)
-      .children(marks.map(([key, label, tip, style]) => {
-        const el = div().id(`mode-mark-${key}`).h(24).min_w(24).px(6).flex().items_center().justify_center().rounded(4)
-          .text_size(12).font_medium().text_color(t.foreground).cursor_pointer()
-          .hover((s) => s.bg(t.hover))
-          .tooltip(tr(tip))
-          .on_mouse_down("left", (_e, cx) => { cx.stop_propagation(); this.markMode(id, key); cx.notify(); });
-        return (style ? style(el) : el).child(tr(label));
-      }));
-  }
-
-  resetMode(id, cx) {
-    cx.spawn(async (cx) => {
-      await this.apply((next) => this.drop(this.layerOf(next), "modes", id));
-      this.resetModes();
-      cx.notify();
-    });
-  }
-
   // Escape, a click beside the window, and Herdr's own close: a note typed a moment ago is
   // still saved.
   close() {
     this.closed = true;
     dropKeys(HOLDER);
-    const saving = Promise.all([this.flushNotes(), this.flushModes(), this.flushHabits(), autopilotFlush(this)]);
+    const saving = Promise.all([this.flushNotes(), this.flushHabits(), autopilotFlush(this)]);
     this.sec?.value.set_value("");
     closeOverlay(props().overlay);
     return saving;
@@ -855,8 +711,9 @@ export default class ShepherdrSettings extends View {
       .children([feedbackRepoRow(this, t)].filter(Boolean));
   }
 
-  // A role: its model button and, on Everywhere, "Edit instructions" (the same for every space).
+  // A role: its model button and, on Everywhere, "Edit prompt" (templates/*.md).
   // An unset Reviewer's button says what runs: "Other CLI (Codex)".
+  // Chat modes use the prompt only; the model here does not switch the current dialog.
   roleRow(t, r, cx) {
     const c = this.roles[r.id];
     const label = r.id === "reviewer" && c?.unset ? otherCliWords(this.otherCli()).replace(/^Other CLI \((.*)\)$/, (_, n) => trf("Other CLI ({0})", n)) : undefined;
@@ -944,23 +801,6 @@ export default class ShepherdrSettings extends View {
       .children(NOTES.map((n) => this.noteRow(t, n)));
   }
 
-  // One card per mode. The orchestrator is first and marked as the default the chat starts in.
-  modeTabs(t, id) {
-    return div().flex().flex_wrap().gap(8).children(MODE_ORDER.map((k) => {
-      const meta = MODE_META[k];
-      const on = k === id;
-      return v_flex().id(`mode-tab-${k}`).min_w(200).flex_1().px(14).py(12).gap(6).rounded(10).cursor_pointer()
-        .border_1().border_color(on ? t.accent : t.border).bg(on ? t.selected : t.raised)
-        .hover((s) => on ? s : s.border_color(t.input).bg(t.hover))
-        .on_click((_e, cx) => { cx.stop_propagation(); this.modeTab = k; cx.notify(); })
-        .child(h_flex().gap(8).items_center()
-          .when(Boolean(meta.star), (el) => el.child(div().text_size(14).text_color(t.accent).child("★")))
-          .child(div().flex_1().min_w(0).text_size(14).font_medium().text_color(t.foreground).child(tr(meta.name)))
-          .when(Boolean(meta.star), (el) => el.child(div().flex_none().text_size(11).text_color(t.accent).child(tr("Default")))))
-        .child(div().text_size(12).line_height("16px").text_color(t.muted).child(tr(meta.description)));
-    }));
-  }
-
   // This space's Assistant habits (outside the repo): a managed list with edit/remove.
   habitsPage(t) {
     const h = this.habits;
@@ -1037,25 +877,6 @@ export default class ShepherdrSettings extends View {
       .when(h.edit === "new", (el) => el.child(form("new")))
       .when(!h.items.length && h.edit !== "new", (el) => el.child(div().py(12).text_size(TEXT.body).text_color(t.dim).child(tr(HABITS_W.none))))
       .children(rows);
-  }
-
-  // Orchestrator, planning, debugging, dialogue. The editor shows the prompt body, not its title.
-  // A space keeps its own; Reset returns the inherited one. Everywhere's orchestrator is the template.
-  modes(t) {
-    const id = MODE_ORDER.includes(this.modeTab) ? this.modeTab : MODE_DEFAULT;
-    const meta = MODE_META[id];
-    const mode = this.modeBoxes[id];
-    const saved = Date.now() - mode.savedAt < 2000;
-    const box = v_flex().w_full().h(332).rounded(RADIUS.control).border_1().border_color(t.input).bg(t.background).overflow_hidden()
-      .child(this.modeBar(t, id))
-      .child(div().flex_1().min_h(0).child(Editor.new(mode.box).size_full()));
-    return v_flex().gap(14)
-      .child(this.title(t, page("modes")))
-      .child(div().text_size(TEXT.label).line_height("17px").text_color(t.dim).child(tr(MODE_ABOUT)))
-      .child(this.modeTabs(t, id))
-      .child(this.row(t, meta.name, meta.description,
-        saved ? div().text_size(TEXT.label).text_color(t.dim).child(tr(SAVED)) : null,
-        id === MODE_DEFAULT && !this.scope ? null : this.scoped("modes", id, (cx) => this.resetMode(id, cx)), box));
   }
 
   // A note: its title and what it's for, then the text box under them, as wide as the page.
@@ -1165,7 +986,6 @@ export default class ShepherdrSettings extends View {
         cx.notify();
       })));
     const body = this.section === "agents" ? this.agents(t, cx)
-      : this.section === "modes" ? this.modes(t)
       : this.section === "habits" ? this.habitsPage(t)
       : this.section === "tasks" ? this.tasks(t)
       : this.section === "secrets" ? secretsSection(this, t)

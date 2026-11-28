@@ -52,7 +52,10 @@
   "templates": [
     "assistant.md",
     "worker.md",
-    "reviewer.md"
+    "reviewer.md",
+    "planner.md",
+    "debugger.md",
+    "ask.md"
   ],
   "needs": {
     "required": [

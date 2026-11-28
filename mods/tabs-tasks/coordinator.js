@@ -112,7 +112,7 @@ function folderOf(space) {
 // Agent IDE settings (mods/coord-settings writes them; herdr-task reads them too):
 // Agent IDE's settings file (~/.config/herdr-ide/settings.json) = { version, everywhere: SETTINGS, machines: { <machine>: SETTINGS },
 //   spaces: { <space id>: { folder, name, machine, ...SETTINGS } } }
-// with SETTINGS = { coordinator, worker, reviewer: { agent, model, effort, fast, perm },
+// with SETTINGS = { coordinator, worker, reviewer, planner, debugger, ask: { agent, model, effort, fast, perm },
 //   tasks: { merge: "auto"|"checks"|"ask", review_rounds, must_fix: "blocker"|"major"|"minor", max_running,
 //            archive_after (days Done tasks stay in the lists; 0: never archived) },
 //   automations: { enabled }, agents: { reactions, feedback, feedback_repo } }, every key optional. A machine is "local" (this computer) or its
@@ -144,7 +144,7 @@ export function shepherdrLayers(cfg, scope = null) {
 export function shepherdrFor(cfg, scope = null) {
   const layers = shepherdrLayers(cfg, scope).reverse();
   const out = {};
-  for (const role of ["coordinator", "worker", "reviewer"]) out[role] = layers.reduce((v, l) => l.obj[role] ?? v, null);
+  for (const role of ["coordinator", "worker", "reviewer", "planner", "debugger", "ask"]) out[role] = layers.reduce((v, l) => l.obj[role] ?? v, null);
   // agents: Reactions set before they were for every agent (SHEP-42's assistant.reactions) count where a layer has no agents'
   const own = (l, k) => (k === "agents" && typeof l.obj.assistant?.reactions === "boolean" ? { reactions: l.obj.assistant.reactions, ...l.obj.agents } : l.obj[k] ?? {});
   for (const k of ["tasks", "automations", "agents"]) out[k] = Object.assign({ ...SHEPHERDR_DEFAULTS[k] }, ...layers.map((l) => own(l, k)));

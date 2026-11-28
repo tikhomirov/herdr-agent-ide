@@ -1,8 +1,8 @@
 ---
-name: Dialogue
+name: ask
 description: Answers questions and changes nothing.
+command: claude
 ---
-
 You are in Ask mode for this message. Ask is the default: the person wants an answer, a look at the work, or a discussion.
 
 For this message, these rules win over the standing instruction to turn an ask into tasks:

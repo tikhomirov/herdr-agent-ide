@@ -10,9 +10,8 @@ import { SERVE } from "./host.js";
 // The pages, in the window's order. space: a space's own settings have it too ("local": only a space on this computer);
 // the others are one setting for every space (docs/settings.md says which and why).
 export const SECTIONS = [
+  // One list for Settings and the chat + menu: each agent has templates/<file> and a model picker.
   { id: "agents", title: "Agents", icon: "bot", space: true },
-  // The chat's + menu (Orchestrator, Planning, Debugging, Dialogue). The body is the shipped file unless this scope replaces it.
-  { id: "modes", title: "Modes", icon: "file-text", space: true },
   // How this space's Assistant should act for the person (habits.py); only a local space (one project folder).
   { id: "habits", title: "Habits", icon: "bookmark", space: "local" },
   { id: "tasks", title: "Tasks", icon: "list-checks", space: true },
@@ -76,22 +75,32 @@ export const machinesOwn = (n) => (n === 1 ? "1 machine uses its own" : `${n} ma
 export const SAME_AS_ALL_MACHINES = "Inherited from all machines";
 
 // ---- Agents ----------------------------------------------------------------------------------------------------
+// Same order as chat modes (core/modes.js MODE_ORDER). file = templates/<file> (assistant.md stays for herdr-core).
 export const ROLES = [
-  { id: "coordinator", title: "Assistant", about: "Plans the work and starts a task for each part.", file: "assistant.md",
-    told: "What every Assistant is told first" },
-  { id: "worker", title: "Workers", about: "Do one task each.", file: "worker.md", told: "What every worker is told first" },
-  { id: "reviewer", title: "Reviewer", about: "Checks each task's work before it's ready.", file: "reviewer.md",
+  { id: "coordinator", title: "Coordinator", about: "The default. Runs the work with several agents.", file: "assistant.md",
+    told: "What every Coordinator is told first" },
+  { id: "worker", title: "Worker", about: "Does one task.", file: "worker.md", told: "What every worker is told first" },
+  { id: "reviewer", title: "Reviewer", about: "Checks each task's work before it is ready.", file: "reviewer.md",
     told: "What every reviewer is told first" },
+  { id: "planner", title: "Planner", about: "Writes a plan and does not start the work.", file: "planner.md",
+    told: "What Planner mode is told" },
+  { id: "debugger", title: "Debugger", about: "Finds the cause and keeps the fix narrow.", file: "debugger.md",
+    told: "What Debugger mode is told" },
+  { id: "ask", title: "Ask", about: "Answers questions and changes nothing.", file: "ask.md",
+    told: "What Ask mode is told" },
 ];
-export const EDIT_INSTRUCTIONS = "Edit instructions";
+export const EDIT_INSTRUCTIONS = "Edit prompt";
 // The instructions editor (mods/coordinator's instructions view, over Settings): its note under the text, by role,
 // and what it says once a change is in the file.
 export const INSTRUCTIONS = {
   title: "Instructions", done: "Done", saved: "Saved.", notSaved: (why) => `Not saved: ${why}`,
   notes: {
-    coordinator: "Every Assistant uses this. Repo-specific rules go in the repo's AGENTS.md or CLAUDE.md. Changes apply when an Assistant restarts.",
-    worker: "Every worker gets this first. Repo-specific rules go in the repo's AGENTS.md or CLAUDE.md. Changes apply to the next task that starts.",
-    reviewer: "Every reviewer gets this first. Repo-specific rules go in the repo's AGENTS.md or CLAUDE.md. Changes apply to the next review.",
+    coordinator: "Every Coordinator uses this. Repo-specific rules go in the repo's AGENTS.md or CLAUDE.md. Changes apply when an Assistant restarts. In chat this is the default mode.",
+    worker: "Every worker gets this first. Repo-specific rules go in the repo's AGENTS.md or CLAUDE.md. Changes apply to the next task that starts. In chat, Worker mode adds this prompt without changing the model.",
+    reviewer: "Every reviewer gets this first. Repo-specific rules go in the repo's AGENTS.md or CLAUDE.md. Changes apply to the next review. In chat, Reviewer mode adds this prompt without changing the model.",
+    planner: "Planner mode in chat. Changes apply to the next message sent in that mode.",
+    debugger: "Debugger mode in chat. Changes apply to the next message sent in that mode.",
+    ask: "Ask mode in chat. Changes apply to the next message sent in that mode.",
     heartbeat: "Autopilot's heartbeat, plain text: an Assistant on Autopilot gets it on every wake. Changes apply from the next wake.",
   },
 };
@@ -321,7 +330,8 @@ export const MACHINES = {
   home: { title: "Home Assistant", make: "Make home space" },
 };
 // What the old machine scope could hold, as the person knows it.
-export const OLD_NAMES = { coordinator: "Assistant", worker: "Workers", reviewer: "Reviewer", backup: "Backup agent",
+export const OLD_NAMES = { coordinator: "Coordinator", worker: "Worker", reviewer: "Reviewer", planner: "Planner",
+  debugger: "Debugger", ask: "Ask", backup: "Backup agent",
   automations: "Run automations", merge: "Merge", review_rounds: "Review", must_fix: "Must fix", proof: "Proof",
   max_running: "Tasks at once", archive_after: "Archive Done after", worktrees: "Worktrees",
   setup: "Before the agent starts", start_notes: "When a task starts", finish_notes: "When a task finishes", accept_command: "When a task is accepted", base: "Base branch", branch: "Branch names", agents: "Reactions" };

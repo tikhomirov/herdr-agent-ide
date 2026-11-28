@@ -41,7 +41,7 @@ from .addons import off_note
 # current is skipped, an older copy never replaces a newer one, and a template someone changed
 # there is kept (--force replaces it). Nothing else there is touched.
 
-ROLES = ("assistant", "worker", "reviewer")
+ROLES = ("assistant", "worker", "reviewer", "planner", "debugger", "ask")
 ARTIFACT_HOME = ".local/share/herdr/artifacts"
 # The installed web app's artifact viewer in one file (bin/shepherdr installs web/dist there), synced beside herdr-artifact
 VIEWER_BUILT = os.path.join(".local", "share", "herdr-ide", "web", "dist", "artifact-viewer.html")

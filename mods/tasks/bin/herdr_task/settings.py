@@ -32,7 +32,8 @@ ASSISTANT_TEMPLATES = ("assistant", "coordinator")  # "coordinator": Assistants 
 DEFAULTS = {"tasks": {"merge": "ask", "review_rounds": 0, "must_fix": "major", "max_running": MAX_RUNNING, "worktrees": True,
                       "start_notes": "", "finish_notes": "", "archive_after": 7, "proof": True, "base": "", "branch": "",
                       "worktree_root": "", "setup": "", "accept_command": "", "claude_flags": [], "codex_flags": []},
-            "automations": {"enabled": True}, "worker": {}, "reviewer": {}, "coordinator": {}, "backup": {},
+            "automations": {"enabled": True}, "worker": {}, "reviewer": {}, "coordinator": {},
+            "planner": {}, "debugger": {}, "ask": {}, "backup": {},
             "agents": {"reactions": True, "suggestions": True, "feedback": False, "feedback_repo": "tikhomirov/herdr-agent-ide"}}
 LEVELS = ["blocker", "major", "minor"]
 
