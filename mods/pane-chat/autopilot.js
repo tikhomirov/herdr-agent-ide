@@ -113,29 +113,39 @@ function whenLabel(ms) {
   return `${d.toLocaleDateString(loc, { weekday: "short", month: "short", day: "numeric" })} ${hm}`;
 }
 
-// What follows "Autopilot" while on: same cases as headerDetail, translated at the call site (core stays English).
-function detailLabel(a, now = Date.now()) {
-  if (!a?.on) return "";
-  if (a.inflight) return tr("Waking");
-  if (a.pending) return tr("Queued");
-  if (a.next_run) {
-    const d = new Date(a.next_run), left = a.next_run - now;
-    if (left < 60000) return trf("Next in {0} min", 1);
-    if (left < 3600000) return trf("Next in {0} min", Math.ceil(left / 60000));
-    const hm = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
-    if (left < 86400000) return trf("Next {0}", hm);
-    const day = d.toLocaleDateString(lang() === "ru" ? "ru-RU" : "en", { weekday: "short" });
-    return trf("Next {0}", day);
-  }
-  return tr(a.events?.length ? "On events" : "No schedule");
+// Header time: today = clock only ("14:32"), else short weekday + clock — keeps the Autopilot pill narrow.
+function whenShort(ms) {
+  if (!ms) return "";
+  const d = new Date(ms);
+  const hm = `${d.getHours()}:${String(d.getMinutes()).padStart(2, "0")}`;
+  if (d.toDateString() === new Date().toDateString()) return hm;
+  const loc = lang() === "ru" ? "ru-RU" : "en";
+  return `${d.toLocaleDateString(loc, { weekday: "short" })} ${hm}`;
 }
 
-// Last-wake hint: "Last: Today 14:32 · done" (core lastWakeLine is the English shape used in sig).
+// What follows "Autopilot" while on: short header words (dedicated keys; Tasks keeps "Queued" etc.).
+function detailLabel(a, now = Date.now()) {
+  if (!a?.on) return "";
+  if (a.inflight) return tr("AP waking");
+  if (a.pending) return tr("AP queued");
+  if (a.next_run) {
+    const d = new Date(a.next_run), left = a.next_run - now;
+    if (left < 60000) return trf("in {0}m", 1);
+    if (left < 3600000) return trf("in {0}m", Math.ceil(left / 60000));
+    const hm = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+    if (left < 86400000) return hm;
+    return d.toLocaleDateString(lang() === "ru" ? "ru-RU" : "en", { weekday: "short" });
+  }
+  return tr(a.events?.length ? "AP events" : "AP idle");
+}
+
+// Last-wake hint: "14:32 · ok" — hidden while Queued/Waking so the pill does not double up.
 function lastLabel(a) {
+  if (a?.inflight || a?.pending) return "";
   const w = a?.last_wake;
   if (!w?.at) return "";
   const short = wakeOutcomeShort(w.outcome);
-  return short ? trf("Last: {0} · {1}", whenLabel(w.at), tr(short)) : trf("Last: {0}", whenLabel(w.at));
+  return short ? `${whenShort(w.at)} · ${tr(short)}` : whenShort(w.at);
 }
 
 // The switch as Agent IDE settings draws its toggles, header-sized; the knob slides.
@@ -154,8 +164,8 @@ export function apGroup(view, t, space, pane, compact) {
   const a = view.ap;
   const words = !compact && a?.on ? detailLabel(a) : "";
   const last = !compact && a?.on ? lastLabel(a) : "";
-  return h_flex().id(`ap-group-${pane}`).flex_none().h(H.sm).p(2).gap(7).items_center()
-    .pr(compact ? 6 : 10).pl(words || last ? 10 : run ? 2 : 6)
+  return h_flex().id(`ap-group-${pane}`).flex_none().h(H.sm).p(2).gap(5).items_center()
+    .pr(compact ? 6 : 8).pl(words || last ? 8 : run ? 2 : 6)
     .rounded(RADIUS.control).bg(t.raised).text_size(TEXT.label)
     .when(Boolean(words || last), (el) => el.child(apStatusWords(t, pane, words, last, Boolean(a?.inflight), () => apOpenStatus(view))))
     .when(Boolean(run), (el) => el.child(tr(run)))
@@ -164,13 +174,13 @@ export function apGroup(view, t, space, pane, compact) {
 
 function apStatusWords(t, pane, words, last, waking, onOpen) {
   // words/last are already translated (detailLabel / lastLabel).
-  return h_flex().id(`ap-status-${pane}`).flex_none().gap(6).items_center().cursor_pointer()
+  return h_flex().id(`ap-status-${pane}`).flex_none().gap(5).items_center().cursor_pointer()
     .hover((s) => s.opacity(0.85))
     .on_click((_e, cx) => { cx.stop_propagation(); onOpen(); })
     .when(Boolean(words), (el) => el.child(div().flex_none().whitespace_nowrap().text_color(t.dim)
       .when(waking, (el) => el.loop("opacity", { from: 0.35, to: 1, period: 1200 }))
       .child(tr(words))))
-    .when(Boolean(last), (el) => el.child(div().flex_none().max_w(220).truncate().text_color(t.dim).child(tr(last))));
+    .when(Boolean(last), (el) => el.child(div().flex_none().max_w(120).truncate().text_color(t.dim).child(tr(last))));
 }
 
 function apOpenStatus(view) {
@@ -271,8 +281,8 @@ function apRunNow(view, t, space, pane, compact) {
   const a = view.ap;
   if (!a?.on || view.apBusy) return null;
   const busy = Boolean(view.apRunning || a.pending || a.inflight);
-  const words = view.apRunning && !a.pending && !a.inflight ? "Queuing…" : "Run now";
-  return h_flex().id(`ap-run-${pane}`).flex_none().h_full().px(compact ? 5 : 7).gap(4).items_center()
+  const words = view.apRunning && !a.pending && !a.inflight ? tr("AP queuing") : tr("AP run");
+  return h_flex().id(`ap-run-${pane}`).flex_none().h_full().px(compact ? 5 : 6).gap(3).items_center()
     .rounded(RADIUS.control - 2).whitespace_nowrap().text_color(busy ? t.dim : t.muted)
     .when(busy, (el) => el.opacity(0.6))
     .when(!busy, (el) => el.cursor_pointer().hover((s) => s.bg(t.background).text_color(t.foreground))

@@ -244,18 +244,18 @@ export function wakeReasonWords(reason) {
   return r || "on schedule";
 }
 
-// last_wake.outcome → one short label for the header hint.
+// last_wake.outcome → one short label for the header hint (keep brief: the pill is narrow).
 export function wakeOutcomeShort(outcome) {
   const o = String(outcome ?? "");
-  if (/Goal complete/i.test(o)) return "goal done";
+  if (/Goal complete/i.test(o)) return "goal";
   if (/Missed/i.test(o)) return "missed";
-  if (/Skipped:.*chatting/i.test(o)) return "skipped (chat)";
-  if (/Skipped:.*news/i.test(o)) return "skipped (news)";
-  if (/no progress saved/i.test(o)) return "no progress";
-  if (/progress saved/i.test(o)) return "done";
+  if (/Skipped:.*chatting/i.test(o)) return "chat";
+  if (/Skipped:.*news/i.test(o)) return "news";
+  if (/no progress saved/i.test(o)) return "idle";
+  if (/progress saved/i.test(o)) return "ok";
   if (/Assistant stopped/i.test(o)) return "stopped";
-  if (/Delivered/i.test(o)) return "delivered";
-  if (/Turn ended/i.test(o)) return "done";
+  if (/Delivered/i.test(o)) return "sent";
+  if (/Turn ended/i.test(o)) return "ok";
   return o ? "ended" : "";
 }
 
