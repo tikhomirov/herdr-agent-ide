@@ -344,14 +344,24 @@ function cleanUser(t) {
 }
 
 // Why Autopilot woke, in words: "on schedule", "Run now", "switched on", "HAT-4 is ready" (herdr-task's reasons).
-const EVENT_WORDS = { added: "was added", ready: "is ready", failed: "failed", "needs-you": "needs you", merged: "was merged", stalled: "stalled" };
-export function pilotWhy(reason) {
+// Optional tr/trf: translate at the call site (this core file must not import herdr).
+const EVENT_KEYS = {
+  added: "{0} was added", ready: "{0} is ready", failed: "{0} failed",
+  "needs-you": "{0} needs you", merged: "{0} was merged", stalled: "{0} stalled",
+};
+const id = (s) => s;
+const idf = (s, ...v) => String(s).replace(/\{(\d+)\}/g, (_, i) => String(v[Number(i)] ?? ""));
+export function pilotWhy(reason, tr = id, trf = idf) {
   const r = String(reason ?? "").trim();
-  if (r === "schedule") return "on schedule";
-  if (r === "run now") return "Run now";
+  if (r === "schedule") return tr("on schedule");
+  if (r === "run now") return tr("Run now");
+  if (r === "switched on") return tr("switched on");
   const ev = /^event:([\w-]+)\s+(.+)$/.exec(r);
-  if (ev) return `${ev[2]} ${EVENT_WORDS[ev[1]] ?? ev[1]}`;
-  return r || "on schedule";
+  if (ev) {
+    const k = EVENT_KEYS[ev[1]];
+    return k ? trf(k, ev[2]) : `${ev[2]} ${ev[1]}`;
+  }
+  return (r && tr(r)) || tr("on schedule");
 }
 
 // A wake's quiet line in the chat: "Autopilot woke · on schedule", then how it went once that shows in the log:
@@ -360,12 +370,12 @@ export function pilotWhy(reason) {
 // nothing more while it works or once it said something (its words follow as its message).
 // item: { kind: "pilot", reason, steps, said, quiet, why }.
 export const PILOT_WHY_MAX = 160;
-export function pilotLine(item) {
-  const head = `Autopilot woke · ${pilotWhy(item?.reason)}`;
+export function pilotLine(item, tr = id, trf = idf) {
+  const head = trf("Autopilot woke · {0}", pilotWhy(item?.reason, tr, trf));
   if (item?.said || !item?.quiet) return head;
   const why = String(item.why ?? "").replace(/\s+/g, " ").trim();
   if (why) return `${head} · ${why.length > PILOT_WHY_MAX ? why.slice(0, PILOT_WHY_MAX - 1).trimEnd() + "…" : why}`;
-  return `${head} · ${item.steps ? "checked, nothing new" : "nothing to do"}`;
+  return `${head} · ${item.steps ? tr("checked, nothing new") : tr("nothing to do")}`;
 }
 
 function cleanWords(t) {

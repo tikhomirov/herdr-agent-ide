@@ -22,6 +22,7 @@ Goal: a person with only Herdr runs `./herdr-ide install && ./herdr-ide doctor` 
 | `mods/tasks/bin/herdr_task/` | the task engine (Python): tasks, autopilot, start gates (`machine.py`: CPU from `/proc/stat` deltas; disk gate needs <20 GB free as well as >90% full) |
 | `bin/` | helpers linked into `~/.local/bin`: `herdr-browser`, `herdr-browser-view`, `herdr-secret` (and `herdr-task`, `herdr-artifact` from the mods) |
 | `templates/` | the role prompts `assistant.md`, `worker.md`, `reviewer.md` |
+| `mods/chat/modes/` | shipped prompts for Planning, Debugging and Dialogue. Orchestrator is the assistant template; Settings › Modes can replace any of them per space |
 | `skills/herdr-ide-browser` | skill that tells agents to use `hib` |
 | `docs/` | screenshots the README shows, `social.png` (cover, built by `tools/cover/cover.html`), this file |
 
@@ -58,6 +59,6 @@ Started as a layout with Files/Changes/Browser/Remote. Then the Coordinator syst
 
 - Live GUI scenario tests for the Pi history button and session switching.
 - Leftover `shepherdr` words in comments and dead code (`coord-settings/service.js` and similar).
-- Strings still English on some pages (Autopilot, Tasks, Notify, Secrets) after the last pass: open each page in the RU UI and add missing keys.
+- Strings still English on some pages (Tasks, Notify, Secrets) after the last pass: open each page in the RU UI and add missing keys. Autopilot header/chat wake lines and Settings labels are covered; heartbeat STARTER stays English (agent instructions).
 - The task engine's README for people who want to run `herdr-task` alone.
 - Stars and visibility: the gallery search box matches the layout name (`#` title), the first paragraph of `RECIPE.md` (cut at 500 characters) and the GitHub owner, as one lowercase string. The README tag line, the repo description and any GitHub topic besides `herdr-layout` are not searched. Ask for a star only in the README. The cover is `preview.png`.

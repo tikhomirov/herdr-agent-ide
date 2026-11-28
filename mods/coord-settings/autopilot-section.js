@@ -28,8 +28,8 @@ const MONO = "JetBrains Mono";
 
 // The section's state, made in the window's init (the boxes need a live host call).
 export function autopilotInit(view, cx) {
-  const ap = { base: null, every: InputState.new({ placeholder: AP.CUSTOM_PLACEHOLDER }), err: "", custom: false,
-    dir: InputState.new({ placeholder: AP.DIRECTION_PLACEHOLDER }),
+  const ap = { base: null, every: InputState.new({ placeholder: tr(AP.CUSTOM_PLACEHOLDER) }), err: "", custom: false,
+    dir: InputState.new({ placeholder: tr(AP.DIRECTION_PLACEHOLDER) }),
     beat: { box: TextareaState.new({ placeholder: "" }), saved: null, gen: 0, savedAt: 0, focus: false } };
   ap.every.on("submit", (_e, cx) => saveEvery(view, cx));
   ap.every.on("blur", (_e, cx) => saveEvery(view, cx));

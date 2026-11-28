@@ -3150,8 +3150,8 @@ export default class Chat extends View {
       while (ti < tasks.length && x.at && tasks[ti].at < x.at) { dated(tasks[ti].at); put(tasks[ti++]); }
       if (i === qAt) { putCard(ownQ); continue; }
       if (x.kind === "news") { const r = news.inline.get(x.id); if (r) { dated(x.at); out.push(r); } continue; }
-      // An Autopilot wake: one quiet line, never its words (core/chat-log.js pilotLine).
-      if (x.kind === "pilot") { dated(x.at); out.push({ kind: "pilot", id: x.id, text: pilotLine(x) }); continue; }
+      // An Autopilot wake: one quiet line, never its words (core/chat-log.js pilotLine; translate here).
+      if (x.kind === "pilot") { dated(x.at); out.push({ kind: "pilot", id: x.id, text: pilotLine(x, tr, trf) }); continue; }
       if (x.kind !== "mark") dated(x.at);
       // A message this agent sent another (SHEP-27): "Assistant → SHEP-4", drawn as another agent's message is.
       if (x.kind === "sent") {

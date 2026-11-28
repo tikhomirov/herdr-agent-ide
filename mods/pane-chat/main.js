@@ -19,7 +19,7 @@ import { h_flex } from "gpui-base";
 import { props, run, theme, home, exec, hc, notify, nextCommand, shared, setShared } from "herdr";
 import { panes, terminals, spaces, inRender } from "./live.js";
 import { spaceName, chatPane, chatLabel } from "./core/spaces.js";
-import { apSpace, apWatch, apPoll, apGroup, apHeartbeatLink, COMPACT_BELOW } from "./autopilot.js";
+import { apSpace, apWatch, apPoll, apGroup, apHeartbeatLink, apStatusPopup, COMPACT_BELOW } from "./autopilot.js";
 import { button as uiButton, segmented, TEXT, RADIUS, toast, plainError } from "./ui.js";
 import { on as addonOn } from "./addons.js";
 // "End Claude Code?" and its buttons: core/menus.js (the web app's header asks in the same words).
@@ -206,6 +206,8 @@ export default class Pane extends View {
   }
 
   draw(cx) {
+    // Opened as the Autopilot status popup (click the next/last wake words in the header).
+    if (props()?.view === "autopilot") return apStatusPopup();
     const t = theme();
     const self = this.me();
     if (!self) return div();

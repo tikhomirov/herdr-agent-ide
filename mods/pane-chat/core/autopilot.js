@@ -229,3 +229,66 @@ export function flipped(a, on) {
   return on ? { ...a, on: true, inflight: a?.inflight || { reason: "switched on" } }
     : { ...a, on: false, next_run: null, pending: null, inflight: null };
 }
+
+// Why a wake ran, short (herdr-task's reason field → header / popup words).
+export function wakeReasonWords(reason) {
+  const r = String(reason ?? "").trim();
+  if (r === "schedule") return "on schedule";
+  if (r === "run now") return "Run now";
+  if (r === "switched on") return "switched on";
+  const ev = /^event:([\w-]+)\s+(.+)$/.exec(r);
+  if (ev) {
+    const how = { added: "added", ready: "ready", failed: "failed", "needs-you": "needs you", merged: "merged", stalled: "stalled" }[ev[1]] ?? ev[1];
+    return `${ev[2]} ${how}`;
+  }
+  return r || "on schedule";
+}
+
+// last_wake.outcome → one short label for the header hint.
+export function wakeOutcomeShort(outcome) {
+  const o = String(outcome ?? "");
+  if (/Goal complete/i.test(o)) return "goal done";
+  if (/Missed/i.test(o)) return "missed";
+  if (/Skipped:.*chatting/i.test(o)) return "skipped (chat)";
+  if (/Skipped:.*news/i.test(o)) return "skipped (news)";
+  if (/no progress saved/i.test(o)) return "no progress";
+  if (/progress saved/i.test(o)) return "done";
+  if (/Assistant stopped/i.test(o)) return "stopped";
+  if (/Delivered/i.test(o)) return "delivered";
+  if (/Turn ended/i.test(o)) return "done";
+  return o ? "ended" : "";
+}
+
+// Dim hint after the next-wake words while Autopilot is on: "Last: Today 14:32 · done". Empty when none yet.
+export function lastWakeLine(a) {
+  const w = a?.last_wake;
+  if (!w?.at) return "";
+  const short = wakeOutcomeShort(w.outcome);
+  return short ? `Last: ${when(w.at)} · ${short}` : `Last: ${when(w.at)}`;
+}
+
+// Popup rows for one space's Autopilot record: [{ label, text, wake?, progressAt? }]. Pure; translate at the call site.
+export function statusRows(a) {
+  const rows = [];
+  const w = a?.last_wake;
+  if (w?.at) {
+    rows.push({
+      label: "Last wake",
+      text: `${when(w.at)} · ${wakeReasonWords(w.reason)}${w.outcome ? ` · ${wakeOutcomeShort(w.outcome) || w.outcome}` : ""}`,
+      wake: w,
+    });
+  } else {
+    rows.push({ label: "Last wake", text: "None yet" });
+  }
+  const p = a?.progress;
+  rows.push({
+    label: "Progress",
+    text: p?.text ? `${when(p.at)} · ${p.text}` : "None yet",
+    progressAt: p?.at || null,
+    progressText: p?.text || null,
+  });
+  const note = a?.pending?.note || (a?.inflight ? "Wake in progress" : "");
+  if (note) rows.push({ label: "Waiting", text: note });
+  else if (a?.next_run) rows.push({ label: "Next wake", text: when(a.next_run), nextAt: a.next_run });
+  return rows;
+}
