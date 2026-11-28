@@ -43,6 +43,7 @@ import { asPerson } from "./core/person.js";
 import { AskCards, linkCtl } from "./cards.js";
 import * as strips from "./strips.js";
 import { button, red, green, amber, H, RADIUS, TEXT, toast, toastWho, plainError } from "./ui.js";
+import { PlacePicker, openPlace, spaceRows, machineRows } from "./place.js";
 import { openViewer, noteChatArea } from "./artview.js";
 import { KEY_HOLDER, holdKeys, keysElsewhere, dialogHolds, liveHolder } from "./keyholder.js";
 import { SecretCards } from "./secret-card.js";
@@ -246,6 +247,12 @@ export function unzoom(px) { return px === undefined || px === null ? px : px / 
 
 export default class Chat extends View {
   init(_props, cx) {
+    // Place picker overlay (place.js): space / branch / machine from the empty composer's meta line.
+    if (props()?.view === "place") {
+      this.placePick = new PlacePicker();
+      this.placePick.init(cx);
+      return;
+    }
     // The Tasks panel's drill-in view (props { panel: true }): its header (props { head: true })
     // and its body, a nested Chat for the task's worker, made with its own props ({ inner: true,
     // thread: true, terminal, ... }).
@@ -457,6 +464,7 @@ export default class Chat extends View {
     this.callReqAt = shared("chat.callreq")?.at ?? null;
     this.restartReqAt = shared("chat.restartreq")?.at ?? null;
     this.sessionReqAt = shared("chat.sessionreq")?.at ?? null;
+    this.placeReqAt = shared("chat.placereq")?.at ?? null;
     this.reactReqAt = shared("chat.reactreq")?.at ?? null;
     this.sendReqAt = shared("chat.sendreq")?.at ?? null;
     this.startReqAt = shared("chat.startreq")?.at ?? null;
@@ -613,6 +621,7 @@ export default class Chat extends View {
   // asks are released (Codex waits on the hook), so it asks in its terminal instead. Claude's stay
   // on the web's cards: its terminal shows its own prompt meanwhile. A call or a recording ends with it.
   async close(cx) {
+    if (this.placePick) { this.placePick.close(); return; }
     if (this.host) return this.host.close(cx);
     this.box.release();
     this.findBox.release();
@@ -1884,10 +1893,11 @@ export default class Chat extends View {
     const folder = props()?.folder ?? rec?.folder ?? space?.folder ?? null;
     const machine = space?.machine ?? null;
     const name = space?.name || (folder ? folder.split("/").filter(Boolean).pop() : "");
-    const key = `${folder ?? ""}|${machine ?? ""}|${name}`;
+    const spaceId = space?.id ?? props()?.space ?? rec?.space ?? null;
+    const key = `${folder ?? ""}|${machine ?? ""}|${name}|${spaceId ?? ""}`;
     if (this.placeKey === key) return;
     this.placeKey = key;
-    this.place = { name, machine, branch: null };
+    this.place = { name, machine, branch: null, folder, spaceId };
     if (!folder) return;
     cx.timer.after(0, (cx) => cx.spawn(async (cx) => {
       const r = await exec("git", ["-C", folder, "rev-parse", "--abbrev-ref", "HEAD"], machine ? { on: machine } : {}).catch(() => null);
@@ -1898,15 +1908,62 @@ export default class Chat extends View {
     }));
   }
 
+  openPlaceBit(kind, at, cx) {
+    const p = this.place ?? {};
+    const looks = shared("spaces-chat")?.machines ?? {};
+    const pane = this.pickKey();
+    if (kind === "space") {
+      openPlace("space", at, { current: p.spaceId, pane, spaces: spaceRows(spaces(), looks) });
+      return;
+    }
+    if (kind === "machine") {
+      openPlace("machine", at, {
+        current: p.machine ?? null, pane,
+        machines: machineRows(looks),
+        spaces: spaceRows(spaces(), looks),
+      });
+      return;
+    }
+    // Branch: list local branches, then open.
+    const folder = p.folder;
+    if (!folder || this.placeOpening) return;
+    this.placeOpening = true;
+    cx.spawn(async (cx) => {
+      try {
+        const r = await exec("git", ["-C", folder, "branch", "--format=%(refname:short)"],
+          p.machine ? { on: p.machine } : {});
+        if (r.code !== 0) throw new Error((r.stderr || r.stdout || "not a git repo").trim());
+        const branches = r.stdout.split("\n").map((s) => s.trim()).filter(Boolean);
+        openPlace("branch", at, {
+          current: p.branch, folder, machine: p.machine ?? null, pane, branches,
+        });
+      } catch (e) {
+        toast({ title: tr("Couldn't list branches"), body: plainError(e), level: "error" });
+      }
+      this.placeOpening = false;
+      cx.notify();
+    });
+  }
+
   freshMeta(t) {
     const p = this.place ?? {};
     const given = shared("spaces-chat")?.machines?.[p.machine ?? ""]?.name;
     const where = given || (p.machine ? p.machine : tr("This computer"));
-    const bits = [["fresh-space", p.name], ["fresh-branch", p.branch], ["fresh-where", where]].filter(([, text]) => text);
+    const bits = [
+      ["fresh-space", "space", p.name],
+      ["fresh-branch", "branch", p.branch],
+      ["fresh-where", "machine", where],
+    ].filter(([, , text]) => text);
     const row = h_flex().id("chat-fresh-meta").flex_none().w_full().pb(10).items_center();
-    bits.forEach(([id, text], i) => {
+    bits.forEach(([id, kind, text], i) => {
       if (i) row.child(div().px(6).text_size(12).text_color(t.dim).child("·"));
-      row.child(div().id(id).max_w(240).truncate().text_size(12).text_color(t.muted).child(tr(text)));
+      row.child(h_flex().id(id).max_w(240).flex_none().h(22).px(6).gap(4).items_center().rounded(RADIUS.control)
+        .text_size(12).text_color(t.muted).cursor_pointer()
+        .hover((s) => s.bg(t.hover).text_color(t.foreground))
+        .on_mouse_down("left", (e) => { this.placeAt = e.bounds ?? (e.position ? { x: e.position.x - 40, y: e.position.y - 11, width: 80, height: 22 } : null); })
+        .on_click((_e, cx) => { cx.stop_propagation(); this.openPlaceBit(kind, this.placeAt, cx); })
+        .child(div().min_w(0).truncate().child(tr(text)))
+        .child(svg("mods/chat/chevron-down.svg").size(10).flex_none().text_color(t.dim)));
     });
     return row;
   }
@@ -4533,6 +4590,7 @@ export default class Chat extends View {
   }
 
   draw(cx) {
+    if (this.placePick) return this.placePick.render(cx);
     if (this.host) return this.host.render(cx);
     // The pane getting focus (opened, clicked, gone to) puts the keyboard in the message box.
     const mine = this.myPane();
