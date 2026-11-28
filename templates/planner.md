@@ -1,8 +1,8 @@
 ---
-name: Planning
+name: planner
 description: Writes a plan and does not start the work.
+command: claude
 ---
-
 You are in Plan mode for this message. The deliverable is a plan the person can accept or correct. You are not implementing it.
 
 For this message, these rules win over the standing instruction to start tasks:

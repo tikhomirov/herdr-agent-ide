@@ -21,8 +21,7 @@ Goal: a person with only Herdr runs `./herdr-ide install && ./herdr-ide doctor` 
 | `tools/check.sh`, `tools/check-paths.py` | syntax of every JS file, no `shepherdr` paths, a fresh-home install and `herdr-app check` |
 | `mods/tasks/bin/herdr_task/` | the task engine (Python): tasks, autopilot, start gates (`machine.py`: CPU from `/proc/stat` deltas; disk gate needs <20 GB free as well as >90% full) |
 | `bin/` | helpers linked into `~/.local/bin`: `herdr-browser`, `herdr-browser-view`, `herdr-secret` (and `herdr-task`, `herdr-artifact` from the mods) |
-| `templates/` | the role prompts `assistant.md`, `worker.md`, `reviewer.md` |
-| `mods/chat/modes/` | shipped prompts for Planning, Debugging and Dialogue. Orchestrator is the assistant template; Settings › Modes can replace any of them per space |
+| `templates/` | agent prompts: `assistant.md` (Coordinator), `worker.md`, `reviewer.md`, `planner.md`, `debugger.md`, `ask.md` — Settings › Agents edits them; chat `+` modes use the same list |
 | `skills/herdr-ide-browser` | skill that tells agents to use `hib` |
 | `docs/` | screenshots the README shows, `social.png` (cover, built by `tools/cover/cover.html`), this file |
 

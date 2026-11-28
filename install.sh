@@ -47,7 +47,7 @@ else
   skills=$HOME/.agents/skills
 fi
 mkdir -p "$tpl"
-for f in assistant.md worker.md reviewer.md; do
+for f in assistant.md worker.md reviewer.md planner.md debugger.md ask.md; do
   if [ ! -e "$tpl/$f" ] || [ -n "$force" ]; then
     cp "$here/templates/$f" "$tpl/$f"; echo "template $f"
   else
