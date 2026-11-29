@@ -16,7 +16,9 @@
 // choices (agent.js). Next to it, context.js shows how full the model's window is. A voice call (voice.ts, run beside the app) talks about this chat.
 // Hovering a message shows its actions in a small bar over its top corner: react, reply (quote),
 // copy, and rewind (the CLI's own) or fork. Bubbles are selectable; the theme's `selection`
-// color paints the range (a second highlight plus notify blew Herdr's ~50 ms render).
+// color paints the range (a second highlight plus notify blew Herdr's ~50 ms render). A settled
+// selection can be quoted into the next send (Add quote, Reply, or Ctrl+L): the agent gets a
+// ```chat_selection``` block with those words.
 // As Agent IDE's chat (docs/chat.md): a CLI stopped on its own first screen (trust, theme, sign
 // in) shows it as a card to answer here (screens.js; a task worker's also in its Assistant's
 // chat); an agent whose resumed session is gone starts a new one by itself (lostSession());
@@ -78,10 +80,9 @@ import { on as addonOn } from "./addons.js";
 import { note } from "./usage.js";
 import { fillOf, parseCtx, breakdown, contextChip, contextPanel } from "./context.js";
 
-// Messages a page of history holds: the newest page first, earlier ones as the person scrolls up.
-// 200 records from a large Codex log made the first ready frame miss Herdr's ~50 ms budget, so
-// the pane stayed on "Opening the conversation…".
-const PAGE = 40;
+// Messages a page of history holds: the newest page first, earlier ones as the person scrolls up
+// (and right after the first paint, until this many records are in or the file starts).
+const PAGE = 200;
 // At most this many log records (and opened tool outputs) kept in memory per chat: past it, the
 // oldest go (scrolling to the top reads them again).
 const KEEP = 2000;
@@ -165,6 +166,10 @@ const shownLines = (text, h, width) => {
   const per = Math.max(8, Math.floor(Math.max(120, width) / 7));
   const cap = (Math.ceil(h / LINE_H) + 3) * per + 80;
   return src.length <= cap ? src : src.slice(0, cap);
+};
+const capQuote = (text) => {
+  const t = String(text ?? "").trim();
+  return t.length > 2000 ? `${t.slice(0, 1999).trimEnd()}…` : t;
 };
 const ICONS = { copy: "copy", reply: "reply", rewind: "rewind", fork: "git-fork", react: "smile-plus" };
 // Reaction pills: this wide and tall (inside the ACT row, so they sit on the icons' center line
@@ -428,6 +433,8 @@ export default class Chat extends View {
     // The box's extras: files to send, a quoted message, messages held until the agent is free.
     this.files = [];
     this.quote = null;
+    this.pickSel = null;
+    this.pickNotify = false;
     this.queue = [];
     this.recall = -1;
     this.slashSel = 0;
@@ -652,6 +659,7 @@ export default class Chat extends View {
         if (c === "call" && addonOn("voice")) this.toggleCall(cx);
         if (c === "mute") this.callMute(cx);
         if (c === "find") this.openFind(cx);
+        if (c === "quote") this.takePick(cx);
         cx.notify();
       }
     });
@@ -659,6 +667,7 @@ export default class Chat extends View {
 
   // Forget what was read: another log file, or this one replaced.
   reset() {
+    this.rowsMemo = null;
     this.records = [];
     this.start = null;
     this.end = 0;
@@ -1284,6 +1293,7 @@ export default class Chat extends View {
   }
 
   rebuild() {
+    this.rowsMemo = null;
     this.conv = new Conversation(this.kind);
     this.conv.feed(this.records);
     if (this.ctxScan) this.conv.meta = { ...this.conv.meta, ctx: this.ctxScan };
@@ -1856,7 +1866,7 @@ export default class Chat extends View {
     const named = props()?.template ?? this.role;
     const template = named === "coordinator" ? "assistant" : named;
     // No message (the header's Terminal): the template alone.
-    const reply = msg?.quote ? `<hc reply-to="${excerpt(msg.quote.text, 80)}"/>\n` : "";
+    const reply = msg?.quote ? messageBody({ text: "", quote: msg.quote.text }) : "";
     // Files here go as their paths; on another machine they follow once it runs (hc put needs it).
     const local = machine || !msg ? [] : msg.files.map((f) => f.path);
     let task = msg ? [reply + msg.text, ...local].filter(Boolean).join("\n\n") : "";
@@ -2508,8 +2518,9 @@ export default class Chat extends View {
     // row: a message's bar ({ id, of, target, text, side, acts }) or its footer row.
     if (what === "copy") this.copy(row.text, row.id, cx);
     if (what === "reply") {
-      const t = row.text.replace(/\s+$/, "");
-      this.quote = { text: t.length > 280 ? t.slice(0, 279).trimEnd() + "…" : t };
+      const raw = this.pickSel || String(row.text ?? "").replace(/\s+$/, "");
+      this.quote = { text: capQuote(raw) };
+      this.pickSel = null;
       this.box.focus();
       this.saveSoon(cx);
     }
@@ -3393,37 +3404,18 @@ export default class Chat extends View {
         continue;
       }
       if (x.kind === "agent") {
-        // The pictures and videos it named in its words (core/chat-view.js mediaIn, as the web app's chat): the
-        // pictures under its words as the person's are, each video a line that opens it (the window can't play one).
-        const raw = String(x.text ?? "");
-        const short = raw.length > 16000 ? raw.slice(0, 16000) : raw;
-        const md = this.mediaOf({ ...x, text: short });
-        const ps = md.text || !md.media.length ? this.partsOf(x.id, md.text || short) : [];
+        // One row per reply, no fence split and no copy of the log item: walking parts() and
+        // `{ ...x }` on a long Codex turn is where Herdr's 50 ms render throws `interrupted`.
+        const text = String(x.text ?? "");
+        const shown = text.length > 4000 ? text.slice(0, 4000) : text;
         const first = out.length;
-        // A long reply: its first lines (the part where they end cut off there), then Show more.
-        const fold = ps.length ? this.foldOf(x, ps) : null;
-        const clip = (n) => (fold && !fold.open ? fold.clips.get(n) : undefined);
-        if (ps.length === 1 && ps[0].type === "md") out.push(clip(0) ? { ...x, text: short, clip: clip(0) } : { ...x, text: short });
-        else ps.forEach((p, n) => {
-          if (fold && !fold.open && n > fold.last) return;
-          if (p.type === "md") out.push({ kind: "agent", id: `${x.id}:${n}`, text: p.text, clip: clip(n) });
-          else {
-            out.push({ kind: "codehead", id: `${x.id}:h${n}`, lang: p.lang, code: p.code });
-            out.push({ kind: "code", id: `${x.id}:c${n}`, lang: p.lang, code: p.code, clip: clip(n) });
-          }
-        });
-        if (fold) out.push({ kind: "fold", id: `fold:${x.id}`, of: x.id, open: fold.open });
-        const pics = md.media.filter((m) => m.kind === "image").map((m) => m.path);
-        // (another machine's pictures aren't here to draw: a line saying how many, as a person's the chat can't show)
-        if (pics.length && !this.machine) out.push({ kind: "imgs", id: `i:${x.id}`, paths: pics, left: true });
-        else if (pics.length) out.push({ kind: "video", id: `i:${x.id}`, path: null, text: imagesLine(pics.length), pics: true });
-        md.media.filter((m) => m.kind === "video").forEach((m, n) => out.push({ kind: "video", id: `v:${x.id}:${n}`, path: m.path, text: m.alt || m.name.replace(/\.[^.]+$/, "") }));
-        // Every message of the agent's gets its own actions and reactions, also while it works;
-        // only the one it may still be writing (the newest, while working) waits. The actions go
-        // under its last row.
+        const open = this.unfolded.has(x.id);
+        const clip = !open && shown.length > 500 ? FOLD * LINE_H : undefined;
+        out.push({ kind: "agent", id: x.id, text: shown, clip, at: x.at });
+        if (clip || open) out.push({ kind: "fold", id: `fold:${x.id}`, of: x.id, open });
         if (!(working && i === items.length - 1) && out.length > first) {
-          const bar = { id: `b:${x.id}`, of: x.id, target: x.text, text: x.text, side: "agent", at: x.at, pills: this.pills(x.id),
-            acts: bandActs("agent", x.text, { fork: Boolean(this.kind) }) };
+          const bar = { id: `b:${x.id}`, of: x.id, target: shown, text: shown, side: "agent", at: x.at, pills: this.pills(x.id),
+            acts: bandActs("agent", shown, { fork: Boolean(this.kind) }) };
           out[out.length - 1] = { ...out[out.length - 1], bar };
           out.push({ kind: "band", id: `ab:${x.id}`, bar });
         }
@@ -3652,11 +3644,32 @@ export default class Chat extends View {
           : p.pill ? pill(p.pill) : icon(p.what))));
   }
 
-  // Selectable markdown. No highlight_range and no on_selection_change: either one forces a
-  // full chat rebuild, and Herdr stops a render past ~50 ms (`interrupted`).
+  // Selectable markdown. No highlight_range: that plus notify rebuilds the whole chat and
+  // Herdr stops a render past ~50 ms (`interrupted`). A settled selection is stored; Quote
+  // (or Reply / Ctrl+L) puts it on the next send.
   mdText(id, markdown, _t) {
     const src = markdown || " ";
-    return TextView.markdown(id, src.length > 2500 ? `${src.slice(0, 2500)}\n…` : src).selectable(true);
+    return TextView.markdown(id, src.length > 2500 ? `${src.slice(0, 2500)}\n…` : src).selectable(true)
+      .on_selection_change((sel, cx) => this.notePick(sel, cx));
+  }
+
+  notePick(sel, cx) {
+    const next = capQuote(sel?.text ?? "");
+    const value = next || null;
+    if (value === this.pickSel) return;
+    this.pickSel = value;
+    if (this.pickNotify) return;
+    this.pickNotify = true;
+    cx.timer.after(0, (cx) => { this.pickNotify = false; cx.notify(); });
+  }
+
+  takePick(cx) {
+    if (!this.pickSel) return;
+    this.quote = { text: this.pickSel };
+    this.pickSel = null;
+    this.box.focus();
+    this.saveSoon(cx);
+    cx.notify();
   }
 
   rowBare(x, t, pre = "") {
@@ -3688,7 +3701,8 @@ export default class Chat extends View {
       case "top":
         return pad(div().w_full().text_center().text_size(12).text_color(t.dim).child(tr(WORDS.top)));
       case "loading":
-        return pad(div().w_full().text_center().text_size(12).text_color(t.dim).child(tr(WORDS.loading)));
+        return pad(div().w_full().text_center().text_size(12).text_color(t.dim).cursor_pointer()
+          .hover((s) => s.text_color(t.foreground)).child(tr(WORDS.loading)));
       case "note":
         return pad(div().w_full().text_center().text_size(12).text_color(t.muted).child(tr(x.text)));
       case "user":
@@ -3885,6 +3899,7 @@ export default class Chat extends View {
     if (!row) return;
     const bar = this.hitBar(row);
     if (bar) { this.act(row.bar, bar, cx); cx.notify(); return; }
+    if (row.kind === "loading") { this.loadEarlier(cx); return; }
     if (row.kind === "tools") {
       if (this.opened.has(key)) this.opened.delete(key);
       else { this.opened.add(key); this.loadResults(row, cx); }
@@ -4251,8 +4266,16 @@ export default class Chat extends View {
 
   // Files waiting to go: small tiles above the box, each removable.
   tiles(t) {
-    if (!this.files.length && !this.quote) return null;
+    if (!this.files.length && !this.quote && !this.pickSel) return null;
     return v_flex().w_full().px(10).pt(8).gap(6)
+      .when(Boolean(this.pickSel) && !this.quote, (el) => el.child(h_flex().w_full().h(24).pl(4).gap(6).items_center()
+        .child(svg("mods/chat/reply.svg").size(12).flex_none().text_color(t.dim))
+        .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(t.dim).child(tr("Selected from chat") + " · " + norm(this.pickSel)))
+        .child(h_flex().id("quote-add").h(22).px(8).flex_none().items_center().rounded(6).cursor_pointer()
+          .text_size(12).font_medium().text_color(t.muted)
+          .hover((s) => s.bg(t.hover).text_color(t.foreground))
+          .on_click((_e, cx) => { cx.stop_propagation(); this.takePick(cx); })
+          .child(tr("Add quote")))))
       .when(Boolean(this.quote), (el) => el.child(h_flex().w_full().h(24).pl(4).gap(6).items_center()
         .child(svg("mods/chat/reply.svg").size(12).flex_none().text_color(t.dim))
         .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(t.dim).child(norm(this.quote.text)))
@@ -4761,6 +4784,7 @@ export default class Chat extends View {
           return;
         }
         if (k === "escape" && this.plus) { this.plus = null; cx.stop_propagation(); cx.notify(); return; }
+        if (k === "escape" && this.pickSel) { this.pickSel = null; cx.stop_propagation(); cx.notify(); return; }
         if (k === "escape" && this.quote) { this.quote = null; cx.stop_propagation(); cx.notify(); return; }
         // Enter sends, before the textarea makes it a new line; Shift+Enter stays a new line.
         if (k !== "enter" || m.shift) return;
