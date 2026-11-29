@@ -13,7 +13,7 @@
 // The box takes pasted or dropped files (attach.js), suggests slash commands (slash.js),
 // dictates (dictate.js) and keeps an unsent draft per agent in data/chat-drafts. Under it,
 // the model button says what the agent runs on and opens a picker (mods/chat-models) to restart it with other
-// choices (agent.js). A voice call (voice.ts, run beside the app) talks about this chat.
+// choices (agent.js). Next to it, context.js shows how full the model's window is. A voice call (voice.ts, run beside the app) talks about this chat.
 // Hovering a message shows its actions in a small bar over its top corner: react, reply (quote),
 // copy, and rewind (the CLI's own) or fork.
 // As Agent IDE's chat (docs/chat.md): a CLI stopped on its own first screen (trust, theme, sign
@@ -75,6 +75,7 @@ import { dayLabel, dayOf } from "./days.js";
 import { CallScreen } from "./call-screen.js";
 import { on as addonOn } from "./addons.js";
 import { note } from "./usage.js";
+import { fillOf, parseCtx, breakdown, contextChip, contextPanel } from "./context.js";
 
 // Messages a page of history holds: the newest page first, earlier ones as the person scrolls up.
 const PAGE = 200;
@@ -397,6 +398,7 @@ export default class Chat extends View {
     this.mode = MODE_DEFAULT;
     this.modeDefaults = null;
     this.plus = null;
+    this.contextOpen = false;
     this.plusBox = InputState.new({ placeholder: tr("Search modes") }); // modes = agents in the + menu
     this.mcpBox = InputState.new({ placeholder: tr("Search MCP") });
     this.plusBox.on("change", (_e, cx) => cx.notify());
@@ -630,6 +632,8 @@ export default class Chat extends View {
     this.loadingEarlier = false;
     // Sources already handed to herdr-task history append (sessionPath#id).
     this.historySent = null;
+    this.ctxScan = null;
+    this.ctxFor = null;
   }
 
   // Closing (back to the terminal, or the pane goes): its flag goes, and a Codex agent's waiting
@@ -1241,10 +1245,22 @@ export default class Chat extends View {
   rebuild() {
     this.conv = new Conversation(this.kind);
     this.conv.feed(this.records);
+    if (this.ctxScan) this.conv.meta = { ...this.conv.meta, ctx: this.ctxScan };
     // A log read from its start (a new agent's first message makes it) may already hold
     // messages sent from here.
     this.settlePending();
     this.historySync();
+  }
+
+  async loadCtx(path) {
+    if (this.kind !== "claude" || !path || path === "pending" || this.ctxFor === path) return;
+    this.ctxFor = path;
+    try {
+      const r = await this.log(["context", path]);
+      if (this.path !== path) return;
+      this.ctxScan = parseCtx(r.stdout);
+      if (this.conv) this.conv.meta = { ...this.conv.meta, ctx: this.ctxScan };
+    } catch { this.ctxFor = null; }
   }
 
   // Coordinator only: append new user/assistant turns to the project history DB (dedupe on source).
@@ -1321,6 +1337,7 @@ export default class Chat extends View {
       this.stick = true;
       this.phase = "ready";
       cx.notify();
+      cx.spawn(async (cx) => { await this.loadCtx(path); cx.notify(); });
       return;
     }
     const r = await this.log(["tail", path, String(this.end)]);
@@ -2954,7 +2971,7 @@ export default class Chat extends View {
     // writes, its arguments and settings say what it runs on.
     let meta = this.conv?.meta ?? {};
     const born = this.t?.created_ms;
-    if (born && meta.at && meta.at < born) meta = { used: meta.used, window: meta.window };
+    if (born && meta.at && meta.at < born) meta = { used: meta.used, window: meta.window, parts: meta.parts };
     return agent.current(this.kind, this.argv, meta, this.dflt);
   }
 
@@ -4489,17 +4506,29 @@ export default class Chat extends View {
   }
 
   // The bottom row's left part, the same in a call and out of it: what the agent runs on (opens the picker; not during a call).
+  contextFill() {
+    const c = this.current();
+    return fillOf(c?.used, c?.window);
+  }
+
+  contextSegs() {
+    return breakdown(this.contextFill(), this.conv?.meta, this.kind, this.mcpRows);
+  }
+
   pickParts(t, open) {
     const c = this.current();
     // Sized to its words, never cut: a narrow chat drops "· 1M" first.
     const model = String(c?.label ?? agent.modelName(c?.model) ?? "");
     const pick = [(this.width ?? 600) < 460 ? model.replace(/\s*·?\s*1M$/, "") : model, agent.levelName(c?.effort), agent.speedName(c?.fast)].filter(Boolean).join(" · ") || agent.NAMES[this.kind] || "Agent";
+    const fill = this.contextFill();
+    const segs = this.contextSegs();
     return [
       this.kind === "pi" && open ? h_flex().id("chat-history").size(ROUND).flex_none().justify_center().items_center().rounded(6).text_color(t.muted)
         .cursor_pointer().hover((x) => x.bg(t.hover).text_color(t.foreground))
         .on_mouse_down("left", (e) => { this.historyAt = e.position; })
         .on_click((_e, cx) => { cx.stop_propagation(); this.openSessions(this.historyAt, cx); })
         .child(svg("mods/chat/clock.svg").size(14)) : null,
+      contextChip(t, fill, segs, this.contextOpen, () => { this.contextOpen = !this.contextOpen; }),
       h_flex().id("chat-agent-pick").h(ROUND).pl(8).pr(5).gap(4).flex_none().items_center().rounded(6)
         .text_size(12).font_medium().text_color(t.muted)
         .when(open, (el) => el.cursor_pointer().hover((x) => x.bg(t.hover).text_color(t.foreground))
@@ -4614,9 +4643,12 @@ export default class Chat extends View {
     const recallable = !list.length && (!this.box.value() || this.recall >= 0);
     const take = (fn) => (_e, cx) => { fn(cx); cx.stop_propagation(); cx.notify(); };
     const sel = Math.min(this.slashSel, Math.max(0, list.length - 1));
+    const fill = this.contextFill();
+    const segs = this.contextSegs();
     return div().flex_none().w_full().max_w(COLUMN + 28).mx_auto().px(14).pt(home ? 0 : 8)
       .when(home, (el) => el.child(this.freshMeta(t)))
       .when(Boolean(this.plus), (el) => el.child(this.plusMenu(t)))
+      .when(this.contextOpen && fill, (el) => el.child(contextPanel(t, fill, segs, () => { this.contextOpen = false; })))
       .child(v_flex().id("chat-composer").w_full().rounded(home ? 12 : 10).border_1()
       // Esc stops a working agent while the box is empty and nothing is open over it.
       .key_context([list.length ? "chat_slash" : recallable ? "chat_recall" : "chat_composer",

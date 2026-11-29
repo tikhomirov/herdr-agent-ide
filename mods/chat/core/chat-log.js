@@ -221,6 +221,25 @@ results)
   shift 2
   for o in "$@"; do printf '\036%s\n' "$o"; tail -c +$((o + 1)) "$f" | head -c 65536 | head -n 1; done
   ;;
+context)
+  # What Claude Code injected into the window (attachments at session start): token estimates
+  # from line length, one "bucket n" line per attachment. Sidechains skipped.
+  LC_ALL=C awk '
+  function tok(n) { return int((n + 3) / 4) }
+  {
+    if (index($0, "\"isSidechain\":true")) next
+    if (index($0, "\"type\":\"attachment\"") == 0) next
+    b = ""
+    if (index($0, "\"type\":\"instructions\"")) b = "rules"
+    else if (index($0, "\"type\":\"skill_listing\"") || index($0, "\"type\":\"skill_loaded\"")) b = "skills"
+    else if (index($0, "\"type\":\"mcp_instructions_delta\"")) b = "mcp"
+    else if (index($0, "\"type\":\"agent_listing_delta\"")) b = "subagents"
+    else if (index($0, "\"type\":\"deferred_tools_delta\"")) b = "tools"
+    else if (index($0, "\"type\":\"hook_additional_context\"")) b = "system"
+    else if (index($0, "\"type\":\"environment\"") || index($0, "\"type\":\"session_context\"") || index($0, "\"type\":\"language\"") || index($0, "\"type\":\"model\"") || index($0, "\"type\":\"date\"") || index($0, "\"type\":\"remote_session_change\"")) b = "system"
+    if (b != "") print b, tok(length($0))
+  }' "$f"
+  ;;
 esac
 true`;
 
@@ -677,9 +696,24 @@ function codexStep(name, args) {
 //   { kind: "ask", id, text, questions?, closed? }  (the agent's own question tool, Codex's with its questions; closed once its dialog
 //                                          is gone: "answered" | "dismissed")   { kind: "error", id, text }
 // `doing` is what it does right now (the last call not answered yet), for the status line.
-// `meta` is what the agent runs on, from its newest lines: { model, effort, speed, used, window }
+// `meta` is what the agent runs on, from its newest lines: { model, effort, speed, used, window, parts }
 // (used: tokens in its context window now; window: that window's size when the log says it;
+// parts: last-turn cached / input / output counts when the log names them;
 // at: when the model was last named).
+function tokenParts(u) {
+  if (!u || typeof u !== "object") return null;
+  const cacheRead = Number(u.cache_read_input_tokens ?? u.cached_input_tokens ?? u.cacheRead ?? 0) || 0;
+  const cacheNew = Number(u.cache_creation_input_tokens ?? u.cacheNew ?? 0) || 0;
+  let input = Number(u.input_tokens ?? u.inputTokens ?? u.input ?? 0) || 0;
+  const output = Number(u.output_tokens ?? u.outputTokens ?? u.output ?? 0) || 0;
+  const reasoning = Number(u.reasoning_output_tokens ?? u.reasoningTokens ?? 0) || 0;
+  const total = Number(u.total_tokens ?? u.totalTokens ?? 0) || 0;
+  // Codex's input_tokens already includes the cached slice; Claude's does not.
+  if (total && cacheRead && input >= cacheRead) input -= cacheRead;
+  const used = total || (input + cacheNew + cacheRead + output);
+  if (!used) return null;
+  return { used, cacheRead, cacheNew, input, output, reasoning };
+}
 // What a Claude Code /model, /effort or /fast said it switched to (its <local-command-stdout>), as log meta: the model as
 // the id its turns name ("Set model to `Opus 5.5 (1M context)`" → claude-opus-5-5, alias claude-opus-5-5[1m]: the
 // row, 1M or not), the level, the speed; or null.
@@ -1035,8 +1069,9 @@ export class Conversation {
       const id = String(m.id ?? l.uuid);
       if (m.model && m.model !== "<synthetic>") {
         const u = m.usage ?? {};
-        const used = (u.input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0) + (u.output_tokens ?? 0);
-        this.meta = { ...this.meta, model: m.model, effort: l.perTurnEffort ?? this.meta.effort, speed: u.speed ?? this.meta.speed, used: used || this.meta.used, at: time(l.timestamp) };
+        const parts = tokenParts(u);
+        this.meta = { ...this.meta, model: m.model, effort: l.perTurnEffort ?? this.meta.effort, speed: u.speed ?? this.meta.speed,
+          used: parts?.used || this.meta.used, parts: parts ?? this.meta.parts, at: time(l.timestamp) };
       }
       for (const b of Array.isArray(m.content) ? m.content : []) {
         const told = narration(l, b);
@@ -1102,6 +1137,8 @@ export class Conversation {
     }
     if (m.role === "assistant") {
       if (m.model) this.meta = { ...this.meta, model: m.provider && m.model ? `${m.provider}/${m.model}` : m.model, effort: m.thinkingLevel ?? this.meta.effort, at };
+      const parts = tokenParts(m.usage);
+      if (parts) this.meta = { ...this.meta, used: parts.used, parts, window: m.usage?.contextWindow ?? m.usage?.context_window ?? this.meta.window, at };
       if (m.errorMessage) this.push({ kind: "error", id: `e${off}`, text: String(m.errorMessage), at });
       // Its words only: "thinking" blocks are its reasoning, not part of the answer.
       const said = this.agentText(blocks.filter((b) => b?.type === "text").map((b) => b.text ?? "").filter(Boolean).join("\n\n"));
@@ -1166,8 +1203,10 @@ export class Conversation {
       this.meta = { ...this.meta, model: p.model ?? this.meta.model, effort: p.effort ?? p.reasoning_effort ?? this.meta.effort, at: time(l.timestamp) };
     } else if (p.type === "token_count") {
       const i = p.info ?? {};
-      const used = i.last_token_usage?.total_tokens;
-      this.meta = { ...this.meta, used: used ?? this.meta.used, window: i.model_context_window ?? this.meta.window };
+      const last = i.last_token_usage ?? {};
+      const parts = tokenParts(last);
+      this.meta = { ...this.meta, used: parts?.used ?? last.total_tokens ?? this.meta.used,
+        window: i.model_context_window ?? this.meta.window, parts: parts ?? this.meta.parts };
     } else if (p.type === "task_complete" || p.type === "turn_aborted") {
       for (const h of this.helpers.values()) if (h.untilTurn) h.done = true;
       this.open.clear();

@@ -4,7 +4,7 @@ import { View, div, svg } from "gpui-kit";
 import { h_flex, v_flex, InputState, Input, TextareaState, Textarea } from "gpui-base";
 import { appHome, checking, exec, hc, home, notify, panes, props, readTextFile, run, shared, spaces, terminals, theme, writeTextFile } from "herdr";
 import { dropKeys, holdKeys, keepKeys, KEY_HOLDER } from "./keyholder.js";
-import { tr } from "./i18n.js";
+import { tr, trf } from "./i18n.js";
 import { APIS, BUILTIN, enableModels, fastSibling, mergeModels, publicProvider, secretName, slug } from "./providers.js";
 import { optionGroups } from "./acp.js";
 
@@ -69,6 +69,7 @@ export default class ChatAcp extends View {
     this.names = [];
     this.menu = null;
     this.permOpen = false;
+    this.contextOpen = false;
     this.files = [];
     this.attached = [];
     this.thoughts = new Set();
@@ -323,6 +324,23 @@ export default class ChatAcp extends View {
       .on_click((_event, cx) => { cx.stop_propagation(); fn(cx); cx.notify(); });
   }
 
+  contextFill(state) {
+    const used = state?.usage?.used, size = state?.usage?.size;
+    if (!(used > 0) || !(size > 0)) return null;
+    return { used, window: size, pct: Math.min(100, Math.max(0, Math.round((used / size) * 100))) };
+  }
+
+  tokensShort(n) {
+    const x = Math.max(0, Number(n) || 0);
+    if (x < 950) return String(Math.round(x));
+    if (x < 950_000) {
+      const k = x / 1000;
+      const round = k >= 100 && Math.abs(k - Math.round(k)) < 0.05;
+      return `${round ? String(Math.round(k)) : k.toFixed(1).replace(/\.0$/, "")}K`;
+    }
+    return `${(x / 1_000_000).toFixed(1).replace(/\.0$/, "")}M`;
+  }
+
   composer(t, state, _cx) {
     const groups = this.groups();
     const thinking = groups.thinking.find((item) => item.id === groups.thinkingId);
@@ -331,15 +349,41 @@ export default class ChatAcp extends View {
     const value = this.box.value();
     const canSend = Boolean(value.trim() || this.attached.length);
     const slash = value.startsWith("/") ? (state.commands || []).filter((command) => `/${command.name}`.startsWith(value.split(/\s/)[0])).slice(0, 8) : [];
+    const fill = this.contextFill(state);
+    const fillColor = !fill ? t.accent : fill.pct >= 85 ? t.blocked : fill.pct >= 50 ? "#e2a336" : "#30a46c";
     return v_flex().id("composer").flex_none().w_full().max_w(COLUMN).mx_auto().px(16).pb(12).gap(8)
       .when(this.menu === "picker", (el) => el.child(h_flex().w_full().justify_end().child(this.picker(t, groups))))
       .when(slash.length > 0, (el) => el.child(this.choiceMenu(t, "slash", slash.map((command) => ({ id: command.name, name: `/${command.name}` })), (id) => { this.box.set_value(`/${id} `); this.box.focus(); })))
       .when(this.attached.length > 0, (el) => el.child(h_flex().w_full().gap(6).children(this.attached.map((path, index) => div().id(`file-${index}`).h(22).px(8).flex().items_center().rounded(6).bg(t.popover).text_size(11).text_color(t.muted).child(path.split("/").pop())))))
+      .when(this.contextOpen && fill, (el) => el.child(v_flex().id("chat-context-panel").w_full().p(12).gap(10).rounded(10).border_1().border_color(t.border).bg(t.popover)
+        .child(h_flex().w_full().items_center()
+          .child(div().flex_1().text_size(13).font_medium().child(tr("Context Usage")))
+          .child(h_flex().id("chat-context-close").size(22).justify_center().items_center().rounded(6).text_size(16).text_color(t.muted).cursor_pointer()
+            .hover((style) => style.bg(t.hover).text_color(t.foreground))
+            .on_click((_event, cx) => { this.contextOpen = false; cx.notify(); }).child("−")))
+        .child(h_flex().w_full().items_center()
+          .child(div().flex_1().text_size(12).text_color(t.muted).child(trf("{0}% Full", fill.pct)))
+          .child(div().text_size(12).text_color(t.muted).child(trf("~{0} / {1} Tokens", this.tokensShort(fill.used), this.tokensShort(fill.window)))))
+        .child(h_flex().w_full().h(6).rounded(3).overflow_hidden().bg(t.input)
+          .child(div().h_full().flex_grow(fill.used).bg(fillColor))
+          .when(fill.window > fill.used, (node) => node.child(div().h_full().flex_grow(fill.window - fill.used))))
+        .child(h_flex().w_full().h(22).items_center().gap(8)
+          .child(div().size(8).flex_none().rounded(4).bg(fillColor))
+          .child(div().flex_1().text_size(12).text_color(t.muted).child(tr("Used")))
+          .child(div().text_size(12).text_color(t.dim).child(this.tokensShort(fill.used))))))
       .child(v_flex().id("box").w_full().rounded(10).border_1().border_color(t.input).bg(t.background)
         .child(div().w_full().px(12).pt(9).pb(2).child(Textarea.new(this.box).w_full().h(44).text_size(13).text_color(t.foreground)))
         .child(h_flex().h(36).pl(6).pr(6).gap(4).items_center()
           .child(this.round("chat-attach", "mods/chat/plus.svg", t, "ghost", (cx) => this.attach(cx)))
           .child(div().flex_1())
+          .when(Boolean(fill), (el) => el.child(h_flex().id("chat-context").h(ROUND).pl(8).pr(8).gap(7).items_center().rounded(6)
+            .text_size(12).font_medium().text_color(this.contextOpen ? t.foreground : t.muted).cursor_pointer()
+            .hover((style) => style.bg(t.hover).text_color(t.foreground))
+            .on_click((_event, cx) => { this.contextOpen = !this.contextOpen; cx.notify(); })
+            .child(h_flex().w(40).h(4).flex_none().rounded(2).overflow_hidden().bg(t.input)
+              .child(div().h_full().flex_grow(fill.used).bg(fillColor))
+              .when(fill.window > fill.used, (node) => node.child(div().h_full().flex_grow(fill.window - fill.used))))
+            .child(div().whitespace_nowrap().child(`${fill.pct}%`))))
           .child(h_flex().id("chat-agent-pick").h(ROUND).pl(8).pr(5).gap(4).items_center().rounded(6).text_size(12).font_medium().text_color(t.muted).cursor_pointer()
             .hover((style) => style.bg(t.hover).text_color(t.foreground))
             .on_click((_event, cx) => { this.menu = this.menu === "picker" ? null : "picker"; this.permOpen = false; cx.notify(); })
