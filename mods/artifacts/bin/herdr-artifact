@@ -78,6 +78,9 @@ MARKUP_HELPERS = ("dirs.js", os.path.join("core", "paths.js"))
 # A recipe artifact (recipe.json, Agent IDE 3.1) is drawn by the shared recipe view: copied into its installed mod.
 RECIPE_VIEW = os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "recipe-view.js")
 RECIPE_CORE = os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "core", "recipe.js")
+# What the shared recipe view imports beside it (recipe-view.js's ./i18n.js, and i18n.js's ./ru.js): each installed
+# recipe artifact carries them too, or the app's loader fails on the missing module and nothing draws.
+RECIPE_HELPERS = ("i18n.js", "ru.js")
 RECIPE_TYPES = {"heading", "text", "list", "table", "chart", "stats", "image", "video", "audio", "pdf", "pair", "code", "callout",
                 "columns", "tabs", "details", "divider", "choice", "form", "button", "buttons"}
 NOTES = os.path.join(STORE, "notes")
@@ -407,8 +410,11 @@ def recipe_problems(src, files):
 
 def recipe_parts(dst):
     """The shared recipe view in an installed (or checked) recipe artifact: main.js draws recipe.json natively."""
+    here = os.path.dirname(RECIPE_VIEW)
     shutil.copyfile(RECIPE_VIEW, os.path.join(dst, "recipe-view.js"))
     shutil.copyfile(RECIPE_CORE, os.path.join(dst, "recipe.js"))
+    for h in RECIPE_HELPERS:
+        shutil.copyfile(os.path.join(here, h), os.path.join(dst, h))
     # the recipe as a module the view imports at once (a check then draws every block, not an empty panel)
     with open(os.path.join(dst, "recipe.json")) as f:
         data = f.read()
@@ -1193,10 +1199,12 @@ def cmd_pack(o):
 
 
 def markup_hash():
-    """The version of Mark up and its helpers: a change to any of them reinstalls the artifacts that carry it."""
+    """The version of Mark up and the recipe view's helpers: a change to any of them reinstalls the artifacts
+    that carry it (an artifact installed before the recipe helpers came along is rewritten on its next open)."""
     h = hashlib.sha1()
     try:
-        for p in [MARKUP] + [os.path.join(os.path.dirname(MARKUP), x) for x in MARKUP_HELPERS]:
+        for p in ([MARKUP] + [os.path.join(os.path.dirname(MARKUP), x) for x in MARKUP_HELPERS]
+                  + [os.path.join(os.path.dirname(RECIPE_VIEW), x) for x in RECIPE_HELPERS]):
             with open(p, "rb") as f:
                 h.update(f.read())
     except OSError:
