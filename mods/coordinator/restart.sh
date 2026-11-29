@@ -1,15 +1,17 @@
 #!/usr/bin/env bash
 # Restarts an agent in its own tab, optionally as another agent. The new one
-# starts beside the old one (same tab labels), gets a short handoff, then the
-# old one ends, so the tab keeps its name and place. A coordinator restarted
-# without an argv runs the assistant template again (edited instructions apply).
+# starts beside the old one (same tab labels), then the old one ends, so the
+# tab keeps its name and place. Switching agent (or any restart without
+# HERDR_RESTART_RESUME) starts a new conversation: no session handoff. Project
+# dialogue lives in herdr-task history. A coordinator restarted without an
+# argv runs the assistant template again (edited instructions apply).
 # Its workers get herdr.coordinator=<tab> so they stay nested under the new one.
 # Usage: restart.sh <old address> [argv as JSON array]
 # Prints the new agent's address.
 # For the chat mod (mods/chat), two optional environment variables:
 #   HERDR_RESTART_CHAT=<chat pane>  the new agent starts parked behind that chat pane
 #                                   (herdr.chat label) instead of getting a pane in the tab.
-#   HERDR_RESTART_RESUME=1          argv resumes the same conversation: no handoff is sent.
+#   HERDR_RESTART_RESUME=1          argv resumes the same conversation (same agent).
 set -u
 old=$1 argv=${2:-}
 # Another machine's agent (<machine>/<address>): this script runs there (its logs, templates and hc are
@@ -42,7 +44,7 @@ get() { jq -r "$1 // empty" <<<"$info"; }
 space=$(get '.labels["herdr.space"]') tab=$(get '.labels["herdr.tab"]') role=$(get '.labels["herdr.role"]')
 # Assistants start from the assistant template (earlier ones from "coordinator").
 case $(get .template) in assistant|coordinator) role=coordinator ;; esac
-cwd=$(get .cwd) app=$(get .status.app) pid=$(get .foreground.pid) created=$(get .created_ms)
+cwd=$(get .cwd)
 # A parked agent (behind a chat) has no tab labels: the chat names where it goes instead.
 # A coordinator in Chat mode says where it lives in its own labels (its workers name that tab).
 [ -n "$tab" ] || tab=$(get '.labels["herdr.coordinator.tab"]')
@@ -53,43 +55,13 @@ if [ -z "$space" ] && [ -z "${HERDR_RESTART_CHAT:-}" ] && [ -z "$(get '.labels["
   exit 1
 fi
 
-# What the previous agent did: its screen, and its session log when we can find it.
-dir=${HERDR_APP_HOME:-$HOME/.config/herdr-app}/data/coordinator/handoff
-mkdir -p "$dir"
-screen="$dir/$old-$(date +%s).txt"
-hc read "$old" --lines 400 >"$screen" 2>/dev/null
-log=""
-if [ "$app" = claude-code ] && [ -n "$pid" ]; then
-  # Its config folder: ~/.claude, or the CLAUDE_CONFIG_DIR it ran with (#1120: a profile, a dev container's).
-  cfg="$HOME/.claude"
-  if [ ! -f "$cfg/sessions/$pid.json" ]; then
-    own=$({ if [ -r "/proc/$pid/environ" ]; then tr '\000' '\n' < "/proc/$pid/environ"; elif [ ! -d /proc/self ]; then ps -wwE -o command= -p "$pid" | tr ' ' '\n'; fi; } 2>/dev/null | sed -n 's/^CLAUDE_CONFIG_DIR=//p' | head -n 1)
-    [ -n "$own" ] && cfg=$own
-  fi
-  sid=$(jq -r '.sessionId // empty' "$cfg/sessions/$pid.json" 2>/dev/null)
-  [ -n "$sid" ] && log=$(find "$cfg/projects" -name "$sid.jsonl" 2>/dev/null | head -1)
-fi
-if [ -z "$log" ] && [ -n "$created" ]; then
-  log=$(find "$HOME/.claude/projects" "$HOME/.codex/sessions" "$HOME/.pi/agent/sessions" "$HOME/.local/share/opencode" \
-      -type f \( -name '*.jsonl' -o -name '*.json' \) -newermt "@$((created / 1000))" 2>/dev/null \
-    | xargs -r grep -l -F "\"$cwd\"" 2>/dev/null | xargs -r ls -t 2>/dev/null | head -1)
-fi
-was=${app:-the previous agent}
-handoff="You are taking over this tab from $was ($old), which was restarted."
-[ -n "$log" ] && handoff+=" Its session log is $log: read the recent part to pick up where it left off."
-handoff+=" Its last screen is saved in $screen."
-
-if [ "$role" = coordinator ]; then
+# Workers stay nested under this coordinator's tab after the address changes.
+if [ "$role" = coordinator ] && [ -n "$tab" ]; then
   workers=$( { hc ls --json | jq -r --arg c "$old" '.terminals[] | select(.parent == $c) | .address'
     hc ls --json --label "herdr.coordinator=$tab" | jq -r --arg c "$old" '.terminals[] | select(.address != $c) | .address'; } | sort -u)
-  if [ -n "$workers" ]; then
-    list=""
-    for w in $workers; do
-      hc label "$w" "herdr.coordinator=$tab" >/dev/null 2>&1
-      list+=" $w ($(hc get "$w" --json | jq -r '.name // .labels.where // ""'))"
-    done
-    handoff+=" Workers the previous coordinator started, still running:$list. They report to $old: watch each with hc wait <t> and tell each to report to you from now on."
-  fi
+  for w in $workers; do
+    [ -n "$w" ] && hc label "$w" "herdr.coordinator=$tab" >/dev/null 2>&1
+  done
 fi
 
 if [ -n "$tab" ]; then
@@ -120,48 +92,37 @@ clean='for v in $(env | sed -nE '"'"'s/^(CLAUDECODE|CLAUDE_PID|CLAUDE_CODE_[A-Za
 # The role templates' folder herdr-core reads (#1182; core/paths.js TEMPLATES_SH).
 case "${XDG_CONFIG_HOME:-}" in /*) tdir="${XDG_CONFIG_HOME%/}/herdr-core/templates" ;; *) tdir="$HOME/.config/herdr-core/templates" ;; esac
 tpl=$tdir/assistant.md
-# A coordinator restarted without an argv: the assistant template's own command and words.
-own=""
-[ -z "$argv" ] && [ "$role" = coordinator ] && own=$(awk '/^---[[:space:]]*$/ {f++; next} f == 1 && sub(/^command:[ \t]*/, "") {print; exit}' "$tpl" 2>/dev/null)
 # argv's words into cmd. A read loop, not mapfile: macOS's /bin/bash is 3.2, which has no mapfile (#736).
 argv_cmd() { local a; cmd=(); while IFS= read -r a; do cmd+=("$a"); done < <(jq -r '.[]' <<<"$argv"); }
-if [ -n "${HERDR_RESTART_RESUME:-}" ] && [ -n "$argv" ]; then
+prep_cmd() {
   argv_cmd
   [ ${#cmd[@]} -gt 0 ] || exit 1
-  new=$(hc run --bg --json --no-parent --cwd "$cwd" "${labels[@]}" --label "herdr.agent=$(basename "${cmd[0]}")" -- sh -c "$clean"' exec "$@"' herdr-clean "${cmd[@]}" | jq -r '.address // empty')
-elif [ -z "$argv" ] && [ "$role" = coordinator ] && [ -z "$own" ]; then
-  new=$(hc run --bg --json --no-parent --cwd "$cwd" "${labels[@]}" assistant "$handoff" | jq -r .address)
-else
-  if [ -n "$own" ]; then
-    own=${own#exec }
-    line=$own key=$(basename "${own%% *}")
-  else
-    argv_cmd
-    [ ${#cmd[@]} -gt 0 ] || exit 1
-    key=$(basename "${cmd[0]}")
-    # Codex runs its commands outside hc without --no-daemon.
-    [ "$key" = codex ] && [[ " ${cmd[*]} " != *" --no-daemon "* ]] && cmd+=(--no-daemon)
-    line=$(printf '%q ' "${cmd[@]}")
-  fi
-  msg=$handoff
-  if [ "$role" = coordinator ]; then
-    body=$(awk 'f>=2 {print} /^---[[:space:]]*$/ {f++}' "$tpl")
-    msg="$body"$'\n\n'"$handoff"
-  fi
-  # hc delivers a template's first message once the agent is ready, so the
-  # handoff goes in a one-off template, removed once it has started.
-  one=herdr-handoff-$$
+  key=$(basename "${cmd[0]}")
+  [ "$key" = codex ] && [[ " ${cmd[*]} " != *" --no-daemon "* ]] && cmd+=(--no-daemon)
+}
+run_argv() {
+  prep_cmd
+  hc run --bg --json --no-parent --cwd "$cwd" "${labels[@]}" --label "herdr.agent=$key" -- sh -c "$clean"' exec "$@"' herdr-clean "${cmd[@]}" | jq -r '.address // empty'
+}
+if [ -n "${HERDR_RESTART_RESUME:-}" ] && [ -n "$argv" ]; then
+  new=$(run_argv)
+elif [ -z "$argv" ] && [ "$role" = coordinator ]; then
+  # Fresh coordinator on the assistant template (no first message).
+  new=$(hc run --bg --json --no-parent --cwd "$cwd" "${labels[@]}" assistant | jq -r '.address // empty')
+elif [ "$role" = coordinator ] && [ -n "$argv" ]; then
+  # Fresh coordinator on the chosen CLI: assistant instructions, no handoff, no first message.
+  prep_cmd
+  line=$(printf '%q ' "${cmd[@]}")
+  body=$(awk 'f>=2 {print} /^---[[:space:]]*$/ {f++}' "$tpl")
+  one=herdr-restart-$$
   file=$tdir/$one.md
-  { printf -- '---\nname: %s\ndescription: A one-off Herdr handoff, removed after use.\ncommand: %s\n---\n' "$one" "$clean exec $line"
-    printf '%s\n' "$msg"; } >"$file"
+  { printf -- '---\nname: %s\ndescription: A one-off Herdr restart, removed after use.\ncommand: %s\n---\n' "$one" "$clean exec $line"
+    printf '%s\n' "$body"; } >"$file"
   out=$(hc run --bg --json --no-parent --cwd "$cwd" "${labels[@]}" --label "herdr.agent=$key" "$one")
   rm -f "$file"
   new=$(jq -r '.address // empty' <<<"$out")
-  # Some agents (Codex's animated start) never settle for hc: send once it reports a status.
-  if [ -n "$new" ] && [ "$(jq -r '.first_message.sent' <<<"$out")" = false ]; then
-    hc wait "$new" --timeout 90 >/dev/null 2>&1
-    hc send "$new" "$msg" >/dev/null 2>&1
-  fi
+else
+  new=$(run_argv)
 fi
 [ -n "$new" ] || exit 1
 hc kill "$old" >/dev/null 2>&1

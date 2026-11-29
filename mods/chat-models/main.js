@@ -5,8 +5,8 @@
 // top (core/agents.js modelSections) with a star to pin one (~/.config/herdr-ide/model-picks.json, the web's
 // too), one word no model has offered as an id to start on; then Reasoning (that model's levels),
 // Fast (where the model has it), Permissions (a small sub-menu), and, only when a choice differs
-// from what runs now, one Restart button, said first to start a new conversation when it switches
-// agent. The chat does the restart.
+// from what runs now, one Restart button. Switching agent starts a new conversation (no session
+// handoff). The chat does the restart.
 // Props (plain data from the chat; this mod reads nothing else about the agent):
 //   { pane, current: { agent, model, effort, fast, perm }, select?: { agent, model } (comes chosen), menus: { claude?, codex? }
 //     (agent.js menuFor), icons: { <agent>: { icon, tint } }, permDefault, offline (its machine's name

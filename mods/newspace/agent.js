@@ -2,7 +2,8 @@
 // message box, and restarting it with other choices. The log says what it really runs on
 // (log.js `meta`); its arguments and settings fill in what the log doesn't say.
 // Restarting reuses Herdr's own ways: `herdr-task switch` for a task's agent, else the
-// coordinator's restart.sh. The same agent resumes its conversation; another gets a handoff.
+// coordinator's restart.sh. The same agent resumes its conversation; another starts a new one
+// (no session handoff; coordinator dialogue is in herdr-task history).
 // Either way the new agent starts parked behind this chat (core label herdr.chat).
 // Shared: the source is lib/agent.js; bin/sync-shared copies it into each mod in lib/COPIES.
 // Edit lib/agent.js, never a mod's copy, then run bin/sync-shared.

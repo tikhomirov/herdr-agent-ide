@@ -3075,8 +3075,8 @@ export default class Chat extends View {
   // Restarts the agent with what the picker chose; this chat follows the new one.
   applyPick(pick, cx) {
     if (this.thread) return this.switchTask(pick, cx);
-    const mine = this.myPane();
-    if (this.restarting || !mine || !this.t) return;
+    const mine = this.myPane() ?? this.lastPane;
+    if (this.restarting || !mine || !this.addr) return;
     // A restart ends the agent's turn ("Operation aborted"): one that is answering finishes first, then this runs.
     if (this.status() === "working") {
       this.queuedPick = pick;
@@ -3084,14 +3084,16 @@ export default class Chat extends View {
       return;
     }
     this.restarting = true;
+    const addr = this.addr, kind = this.kind, path = this.path;
     cx.spawn(async (cx) => {
       try {
-        const t = JSON.parse((await hc(["get", this.addr, "--json"])).stdout);
-        const built = agent.argvFor(pick, { agent: this.kind, argv: t.foreground?.argv ?? [], session: agent.sessionOf(this.kind, this.path) });
+        const t = JSON.parse((await hc(["get", addr, "--json"])).stdout);
+        if (!t || t.error) throw new Error(tr("Its terminal is gone."));
+        const built = agent.argvFor(pick, { agent: kind, argv: t.foreground?.argv ?? [], session: agent.sessionOf(kind, path) });
         this.swapping = true;
         const next = await agent.restart(t, built, mine);
         this.follow_to(next);
-        this.note = { id: `note-${Date.now()}`, text: built.resume ? "Restarted. The conversation continues." : `Started ${agent.NAMES[pick.agent]} with a handoff.` };
+        this.note = { id: `note-${Date.now()}`, text: built.resume ? tr("Restarted. The conversation continues.") : trf("Started {0}. New conversation.", agent.NAMES[pick.agent]) };
         cx.timer.after(6000, (cx) => { this.note = null; cx.notify(); });
       } catch (e) {
         toast({ title: tr("The agent didn't restart"), body: plainError(e), level: "error" });
