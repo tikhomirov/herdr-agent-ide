@@ -90,7 +90,10 @@ else:
             for k in n.get("children", []):
                 walk(k)
         walk(layout)
-        missing = sorted(u for u in used if not os.path.isdir(os.path.join(mods_dir, u)))
+        stale = sorted(u for u in used if u.endswith(".new"))
+        if stale:
+            add("fail", "layout", "the layout still names hot-reload leftovers: " + ", ".join(stale) + " (run ./herdr-ide install)")
+        missing = sorted(u for u in used if u not in stale and not os.path.isdir(os.path.join(mods_dir, u)))
         if missing:
             shipped = [u for u in missing if u in M["shipped_by_herdr"]]
             other = [u for u in missing if u not in M["shipped_by_herdr"]]

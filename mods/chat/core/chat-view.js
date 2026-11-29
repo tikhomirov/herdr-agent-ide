@@ -440,6 +440,28 @@ export const MEDIA_IMAGE = /\.(png|jpe?g|gif|webp|avif|bmp|svg)$/i;
 export const MEDIA_VIDEO = /\.(mp4|m4v|webm|mov|ogv)$/i;
 export const mediaKind = (name) => (MEDIA_IMAGE.test(String(name ?? "")) ? "image" : MEDIA_VIDEO.test(String(name ?? "")) ? "video" : null);
 const MEDIA_MAX = 12;
+const MEDIA_LINK = /(!?)\[([^\]\n]*)\]\(\s*(<[^>\n]+>|[^\s()]+(?:\([^\s()]*\)[^\s()]*)*)(?:\s+"[^"\n]*")?\s*\)/g;
+// Closing fence after `i` (start of the opening fence's line). Unclosed: the rest of the string.
+function fenceEnd(src, i) {
+  let s = i;
+  while (s < src.length && s - i < 3 && src[s] === " ") s++;
+  const mark = src.startsWith("```", s) ? "```" : src.startsWith("~~~", s) ? "~~~" : "";
+  if (!mark) return i;
+  const eol = src.indexOf("\n", s);
+  if (eol < 0) return src.length;
+  let j = eol + 1;
+  while (j < src.length) {
+    let k = j;
+    while (k < src.length && k - j < 3 && src[k] === " ") k++;
+    if (src.startsWith(mark, k)) {
+      const end = src.indexOf("\n", k);
+      return end < 0 ? src.length : end + 1;
+    }
+    const nl = src.indexOf("\n", j);
+    j = nl < 0 ? src.length : nl + 1;
+  }
+  return src.length;
+}
 export function mediaIn(text, { cwd = null, home = null } = {}) {
   const src = String(text ?? "");
   if (!src.includes("](")) return { text: src, media: [] };
@@ -462,20 +484,36 @@ export function mediaIn(text, { cwd = null, home = null } = {}) {
     if (i < 0 && media.length < MEDIA_MAX) i = media.push({ path, name: path.split("/").pop(), alt: alt.trim(), kind: mediaKind(path) }) - 1;
     return i;
   };
-  // the words outside code: fenced blocks and inline code stay as written
-  const parts = src.split(/(^ {0,3}(?:```|~~~)[^\n]*\n[\s\S]*?(?:\n {0,3}(?:```|~~~)[^\n]*(?:\n|$)|$))/m);
-  const out = parts.map((part, i) => {
-    if (i % 2) return part;
-    return part.split(/(`+[^`]*`+)/).map((bit, j) => {
-      if (j % 2) return bit;
-      return bit.replace(/(!?)\[([^\]\n]*)\]\(\s*(<[^>\n]+>|[^\s()]+(?:\([^\s()]*\)[^\s()]*)*)(?:\s+"[^"\n]*")?\s*\)/g, (whole, bang, words, target) => {
-        const path = where(target);
-        if (!path) return whole;
-        const i = take(path, words);
-        return bang ? (i >= 0 ? `\u0000${i}\u0000` : "") : words;
-      });
-    }).join("");
-  }).join("");
+  const rewrite = (bit) => { MEDIA_LINK.lastIndex = 0; return bit.replace(MEDIA_LINK, (whole, bang, words, target) => {
+    const path = where(target);
+    if (!path) return whole;
+    const i = take(path, words);
+    return bang ? (i >= 0 ? `\u0000${i}\u0000` : "") : words;
+  }); };
+  // Words outside code, without String.split on a fence regex: that backtracks and Herdr's 50 ms
+  // render then throws `interrupted` ("This view could not be re-rendered").
+  let out = "", i = 0, line = true;
+  const n = src.length;
+  while (i < n) {
+    if (line) {
+      const end = fenceEnd(src, i);
+      if (end !== i) { out += src.slice(i, end); i = end; line = true; continue; }
+    }
+    if (src[i] === "`") {
+      let ticks = 1;
+      while (i + ticks < n && src[i + ticks] === "`") ticks++;
+      const close = src.indexOf("`".repeat(ticks), i + ticks);
+      if (close < 0) { out += src.slice(i); break; }
+      out += src.slice(i, close + ticks);
+      i = close + ticks;
+      line = false;
+      continue;
+    }
+    let j = i;
+    while (j < n && src[j] !== "`" && src[j] !== "\n") j++;
+    if (j < n && src[j] === "\n") { out += rewrite(src.slice(i, j + 1)); i = j + 1; line = true; }
+    else { out += rewrite(src.slice(i, j)); i = j; line = false; }
+  }
   if (!media.length) return { text: src, media };
   // a line with one picture and a short label ("Before:", "**After**") gives the picture its caption and goes; the lines
   // a picture leaves empty go, and the gaps they leave close

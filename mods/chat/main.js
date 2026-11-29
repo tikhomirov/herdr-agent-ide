@@ -15,7 +15,8 @@
 // the model button says what the agent runs on and opens a picker (mods/chat-models) to restart it with other
 // choices (agent.js). Next to it, context.js shows how full the model's window is. A voice call (voice.ts, run beside the app) talks about this chat.
 // Hovering a message shows its actions in a small bar over its top corner: react, reply (quote),
-// copy, and rewind (the CLI's own) or fork.
+// copy, and rewind (the CLI's own) or fork. Bubbles are selectable; the theme's `selection`
+// color paints the range (a second highlight plus notify blew Herdr's ~50 ms render).
 // As Agent IDE's chat (docs/chat.md): a CLI stopped on its own first screen (trust, theme, sign
 // in) shows it as a card to answer here (screens.js; a task worker's also in its Assistant's
 // chat); an agent whose resumed session is gone starts a new one by itself (lostSession());
@@ -78,7 +79,9 @@ import { note } from "./usage.js";
 import { fillOf, parseCtx, breakdown, contextChip, contextPanel } from "./context.js";
 
 // Messages a page of history holds: the newest page first, earlier ones as the person scrolls up.
-const PAGE = 200;
+// 200 records from a large Codex log made the first ready frame miss Herdr's ~50 ms budget, so
+// the pane stayed on "Opening the conversation…".
+const PAGE = 40;
 // At most this many log records (and opened tool outputs) kept in memory per chat: past it, the
 // oldest go (scrolling to the top reads them again).
 const KEEP = 2000;
@@ -148,22 +151,20 @@ function findModel(menus, name) {
   return hit ? { agent: hit.agent, model: hit.model } : null;
 }
 // About how many lines words take at a width (px), for a row's height before it's measured.
-const wrapLines = (text, width) => String(text ?? "").split("\n").reduce((n, l) => n + Math.max(1, Math.ceil((l.length * 7) / Math.max(120, width))), 0);
+const wrapLines = (text, width) => {
+  const n = String(text ?? "").length;
+  const cpl = Math.max(8, Math.floor(Math.max(120, width) / 7));
+  return Math.min(80, Math.max(1, Math.ceil(n / cpl)));
+};
 // A folded reply's words that show: the lines (as wrapLines counts them at `width`) filling `h`
 // px, and a few more under the fade (the estimate can run short); a long paragraph is cut where
 // its last one ends. Only those are laid out: a folded reply drawn whole under its clip was far
 // taller than its row, and scrolling up into one blanked the list (#590).
 const shownLines = (text, h, width) => {
-  const per = Math.floor(Math.max(120, width) / 7);
-  const out = [];
-  let room = Math.ceil(h / LINE_H) + 3;
-  for (const l of String(text ?? "").split("\n")) {
-    if (room <= 0) break;
-    const n = wrapLines(l, width);
-    out.push(n > room ? l.slice(0, room * per) : l);
-    room -= n;
-  }
-  return out.join("\n");
+  const src = String(text ?? "");
+  const per = Math.max(8, Math.floor(Math.max(120, width) / 7));
+  const cap = (Math.ceil(h / LINE_H) + 3) * per + 80;
+  return src.length <= cap ? src : src.slice(0, cap);
 };
 const ICONS = { copy: "copy", reply: "reply", rewind: "rewind", fork: "git-fork", react: "smile-plus" };
 // Reaction pills: this wide and tall (inside the ACT row, so they sit on the icons' center line
@@ -215,18 +216,55 @@ async function answerRemote(machine, id, text, how) {
 const typed = (text) => literal(String(text).split(/(```[\s\S]*?(?:```|$))/).map((part, i) => (i % 2 ? part : part.replace(/([^\n])\n(?!\n)/g, "$1  \n"))).join(""));
 
 // An agent message in parts: markdown, and fenced code blocks (drawn with a Copy bar).
+// Native indexOf only: walking every character with startsWith on a long reply is stopped as
+// `interrupted` ("This view could not be re-rendered").
 function parts(text) {
-  const out = [];
-  const re = /^```([^\n`]*)\n([\s\S]*?)\n```[ \t]*$/gm;
-  let at = 0, m;
-  while ((m = re.exec(text))) {
-    const before = text.slice(at, m.index).trim();
-    if (before) out.push({ type: "md", text: before });
-    out.push({ type: "code", lang: m[1].trim(), code: m[2] });
-    at = m.index + m[0].length;
+  const src = String(text ?? "");
+  if (!src.includes("```")) {
+    const t = src.trim();
+    return t ? [{ type: "md", text: t }] : [];
   }
-  const rest = text.slice(at).trim();
-  if (rest) out.push({ type: "md", text: rest });
+  const out = [];
+  let i = 0;
+  const n = src.length;
+  const atLine = (p) => p === 0 || src.charCodeAt(p - 1) === 10;
+  const nextFence = (from) => {
+    let p = src.indexOf("```", from);
+    while (p >= 0) {
+      if (atLine(p)) return p;
+      p = src.indexOf("```", p + 3);
+    }
+    return -1;
+  };
+  while (i < n) {
+    const open = nextFence(i);
+    if (open < 0) {
+      const rest = src.slice(i).trim();
+      if (rest) out.push({ type: "md", text: rest });
+      break;
+    }
+    const before = src.slice(i, open).trim();
+    if (before) out.push({ type: "md", text: before });
+    const eol = src.indexOf("\n", open);
+    if (eol < 0) { out.push({ type: "md", text: src.slice(open).trim() }); break; }
+    const lang = src.slice(open + 3, eol).trim();
+    let close = -1, after = n, q = nextFence(eol + 1);
+    while (q >= 0) {
+      const end = src.indexOf("\n", q);
+      const e = end < 0 ? n : end;
+      let r = q + 3;
+      while (r < e && (src.charCodeAt(r) === 32 || src.charCodeAt(r) === 9)) r++;
+      if (r === e) { close = q; after = end < 0 ? n : end + 1; break; }
+      q = nextFence(q + 3);
+    }
+    if (close < 0) {
+      const rest = src.slice(open).trim();
+      if (rest) out.push({ type: "md", text: rest });
+      break;
+    }
+    out.push({ type: "code", lang, code: src.slice(eol + 1, close).replace(/\n$/, "") });
+    i = after;
+  }
   return out;
 }
 
@@ -310,6 +348,7 @@ export default class Chat extends View {
     this.heights = new Map();
     // When each row's height was first measured: kept measuring a few seconds after (measurer).
     this.measuredAt = new Map();
+    this.measureNotify = false;
     this.heightsFor = 0;
     // Bumped whenever the heights are forgotten: the measuring boxes get new ids with it, so
     // each reports its size again. A box that kept its id reports only a change, and a row
@@ -412,6 +451,8 @@ export default class Chat extends View {
     // "@": the tasks picked into the box (core/mentions.js taskToken at send)
     this.pickedTasks = [];
     this.copied = null;
+    this.textSel = null;
+    this.selHold = false;
     this.note = null;
     this.dflt = null;
     this.argv = null;
@@ -3223,15 +3264,44 @@ export default class Chat extends View {
       .when(actions.length > 0, (el) => el.child(h_flex().pt(8).gap(6).children(actions)));
   }
 
+  // Pictures named in an agent message. Never parse during render: Herdr's 50 ms budget throws
+  // `interrupted` at String.split and the whole chat dies. A stub shows the words (no extra
+  // notify to fill thumbnails: that rebuild also dies).
+  mediaOf(x) {
+    const cwd = this.t?.foreground?.cwd ?? this.t?.cwd ?? null;
+    const homeDir = this.machine ? null : home();
+    const hit = this.mediaCache?.get(x.id);
+    if (hit && hit.raw === x.text && hit.cwd === cwd && hit.home === homeDir) return hit.out;
+    const out = { text: String(x.text ?? ""), media: [] };
+    this.mediaCache ??= new Map();
+    this.mediaCache.set(x.id, { raw: x.text, cwd, home: homeDir, out, pending: true });
+    if (this.mediaCache.size > 400) this.mediaCache.delete(this.mediaCache.keys().next().value);
+    return out;
+  }
+
+  partsOf(id, text) {
+    const src = String(text ?? "");
+    const hit = this.partsCache?.get(id);
+    if (hit && hit.raw === src) return hit.out;
+    const out = parts(src);
+    this.partsCache ??= new Map();
+    this.partsCache.set(id, { raw: src, out });
+    if (this.partsCache.size > 400) this.partsCache.delete(this.partsCache.keys().next().value);
+    return out;
+  }
+
   // ---- the conversation's rows ----------------------------------------------------------------
 
   rows() {
+    const items = this.conv?.items ?? [];
+    const last = items[items.length - 1];
+    const sig = `${this.start}|${items.length}|${last?.id ?? ""}|${last?.text?.length ?? 0}|${this.width | 0}|${this.pending.length}|${this.replied.length}|${this.note?.id ?? ""}|${this.unfolded.size}|${this.opened.size}|${this.status()}|${this.findQuery()}|${this.wasks?.length ?? 0}|${this.sasks?.length ?? 0}|${this.results?.size ?? 0}|${this.taskSig()}`;
+    if (this.rowsMemo?.sig === sig) return this.rowsMemo.out;
     const out = [];
     // The rows from `from` on are one message's block (spaced()).
     const block = (from, blk) => { for (let k = from; k < out.length; k++) out[k] = { ...out[k], blk }; };
     if (this.start === 0) out.push({ kind: "top", id: "top" });
     else if (this.start) out.push({ kind: "loading", id: "loading" });
-    const items = this.conv?.items ?? [];
     const working = this.status() === "working";
     const arts = this.resolveArts(items);
     // The space's tasks' news lines (newsLines()): Herdr's in place, the rest each before the
@@ -3325,13 +3395,15 @@ export default class Chat extends View {
       if (x.kind === "agent") {
         // The pictures and videos it named in its words (core/chat-view.js mediaIn, as the web app's chat): the
         // pictures under its words as the person's are, each video a line that opens it (the window can't play one).
-        const md = mediaIn(x.text, { cwd: this.t?.foreground?.cwd ?? this.t?.cwd ?? null, home: this.machine ? null : home() });
-        const ps = md.text || !md.media.length ? parts(md.text || x.text) : [];
+        const raw = String(x.text ?? "");
+        const short = raw.length > 16000 ? raw.slice(0, 16000) : raw;
+        const md = this.mediaOf({ ...x, text: short });
+        const ps = md.text || !md.media.length ? this.partsOf(x.id, md.text || short) : [];
         const first = out.length;
         // A long reply: its first lines (the part where they end cut off there), then Show more.
         const fold = ps.length ? this.foldOf(x, ps) : null;
         const clip = (n) => (fold && !fold.open ? fold.clips.get(n) : undefined);
-        if (ps.length === 1 && ps[0].type === "md") out.push(clip(0) ? { ...x, clip: clip(0) } : x);
+        if (ps.length === 1 && ps[0].type === "md") out.push(clip(0) ? { ...x, text: short, clip: clip(0) } : { ...x, text: short });
         else ps.forEach((p, n) => {
           if (fold && !fold.open && n > fold.last) return;
           if (p.type === "md") out.push({ kind: "agent", id: `${x.id}:${n}`, text: p.text, clip: clip(n) });
@@ -3386,7 +3458,9 @@ export default class Chat extends View {
     }
     if (this.note) out.push({ kind: "note", id: this.note.id, text: this.note.text });
     if (out.length) out.push({ kind: "end", id: "end" });
-    return this.spaced(out);
+    const spaced = this.spaced(out);
+    this.rowsMemo = { sig, out: spaced };
+    return spaced;
   }
 
   // How a long reply folds, or null when it's short (or holds what Find looks for): { open,
@@ -3396,7 +3470,7 @@ export default class Chat extends View {
     const q = this.findQuery().toLowerCase();
     if (q && String(x.text).toLowerCase().includes(q)) return null;
     const w = Math.max(240, Math.floor(Math.min(this.width, COLUMN) * 0.8)) - 24;
-    const est = ps.map((p) => (p.type === "md" ? wrapLines(p.text, w) * LINE_H : 34 + 16 + p.code.split("\n").length * 19));
+    const est = ps.map((p) => (p.type === "md" ? wrapLines(p.text, w) * LINE_H : 34 + 16 + Math.min(80, Math.max(1, Math.ceil(String(p.code ?? "").length / 40))) * 19));
     if (est.reduce((a, b) => a + b, 0) <= FOLD_TALL * LINE_H) return null;
     if (this.unfolded.has(x.id)) return { open: true, clips: new Map(), last: ps.length - 1 };
     const clips = new Map();
@@ -3504,7 +3578,12 @@ export default class Chat extends View {
 
   guessBare(x) {
     const w = Math.min(this.width, COLUMN) - 36;
-    const lines = (text, width) => String(text ?? "").split("\n").reduce((n, l) => n + Math.max(1, Math.ceil((l.length * 7) / Math.max(120, width))), 0);
+    // Length only: split("\n") on every agent message every frame is how Herdr hits `interrupted`.
+    const lines = (text, width) => {
+      const n = String(text ?? "").length;
+      const cpl = Math.max(8, Math.floor(Math.max(120, width) / 7));
+      return Math.min(80, Math.max(1, Math.ceil(n / cpl)));
+    };
     switch (x.kind) {
       case "end": return 10;
       case "top": case "loading": case "note": return 36;
@@ -3514,7 +3593,7 @@ export default class Chat extends View {
       case "imgs": return this.fitThumbs(x.paths).h + 8;
       case "video": return 24;
       case "codehead": return 34;
-      case "code": return 16 + (x.clip ?? String(x.code).split("\n").length * 19);
+      case "code": return 16 + (x.clip ?? Math.min(80, Math.max(1, Math.ceil(String(x.code ?? "").length / 40))) * 19);
       case "fold": case "queued": return 26;
       case "day": return 18;
       case "user": case "pending": return 30 + lines(x.text, w * 0.8 - 24) * 20 + (x.from ? 17 : 0) + ((x.images || x.files?.length) ? 20 : 0);
@@ -3573,6 +3652,13 @@ export default class Chat extends View {
           : p.pill ? pill(p.pill) : icon(p.what))));
   }
 
+  // Selectable markdown. No highlight_range and no on_selection_change: either one forces a
+  // full chat rebuild, and Herdr stops a render past ~50 ms (`interrupted`).
+  mdText(id, markdown, _t) {
+    const src = markdown || " ";
+    return TextView.markdown(id, src.length > 2500 ? `${src.slice(0, 2500)}\n…` : src).selectable(true);
+  }
+
   rowBare(x, t, pre = "") {
     // A readable column, centered when the pane is wide.
     // At a block's edge a row drops its outer room there: spaced() puts the gap between blocks.
@@ -3586,12 +3672,12 @@ export default class Chat extends View {
       // accent's own text color on the full accent was too faint on light accents).
       div().max_w(most).px(12).py(8).rounded(12).bg(t.accent + "33").border_1().border_color(t.accent + "4d")
         .text_color(t.foreground).when(faded, (el) => el.opacity(0.55))
-        .child(TextView.markdown(`${pre}chat-md-${x.id}`, this.findMark(typed(this.mentionsIn(text))) || " ").selectable(true)));
+        .child(this.mdText(`${pre}chat-md-${x.id}`, this.findMark(typed(this.mentionsIn(text))), t)));
     const theirs = (text) => h_flex().w_full().justify_start().child(
       div().max_w(most).px(12).py(8).rounded(12).bg(t.raised).text_color(t.foreground)
         // Folded: only the lines that show (shownLines()), as their own view
-        .child(x.clip ? this.clipped(t.raised, x.clip, TextView.markdown(`${pre}chat-md-fold-${x.id}`, this.findMark(this.mentionsIn(shownLines(text, x.clip, most - 24))) || " ").selectable(true))
-          : TextView.markdown(`${pre}chat-md-${x.id}`, this.findMark(this.mentionsIn(text)) || " ").selectable(true)));
+        .child(x.clip ? this.clipped(t.raised, x.clip, this.mdText(`${pre}chat-md-fold-${x.id}`, this.findMark(this.mentionsIn(shownLines(text, x.clip, most - 24))), t))
+          : this.mdText(`${pre}chat-md-${x.id}`, this.findMark(this.mentionsIn(text)), t)));
     const fileLine = (label) => h_flex().gap(5).items_center().text_size(12).text_color(t.dim)
       .child(svg("mods/chat/paperclip.svg").size(12).flex_none()).child(div().truncate().child(tr(label)));
     switch (x.kind) {
@@ -3647,7 +3733,7 @@ export default class Chat extends View {
               .child(div().flex_1().min_w(0).truncate().child(open ? "" : String(x.text ?? "").split("\n").find((l) => l.trim()) ?? ""))
               .when(x.at > 1e12, (el) => el.child(div().flex_none().text_color(t.dim).child(clock(x.at)))))
             .when(open, (el) => el.child(h_flex().w_full().pl(26).pt(6).pb(2).child(div().max_w(most).px(12).py(8).rounded(12).bg(t.raised)
-              .text_size(13).text_color(t.foreground).child(TextView.markdown(`${pre}chat-brief-${x.id}`, x.text || " ").selectable(true))))), 12, 0);
+              .text_size(13).text_color(t.foreground).child(this.mdText(`${pre}chat-brief-${x.id}`, x.text, t))))), 12, 0);
         }
         return col(v_flex().w_full().px(6).py(QUIET_PY).rounded(7).cursor_pointer().hover((s) => s.bg(t.hover))
           .child(h_flex().gap(6).items_center().text_size(12).text_color(t.dim)
@@ -3655,7 +3741,7 @@ export default class Chat extends View {
             .child(div().flex_none().text_color(t.muted).child(tr(x.label)))
             .when(!open && !x.bare, (el) => el.child(div().flex_1().min_w(0).truncate().child(String(x.text ?? "").split("\n").find((l) => l.trim()) ?? ""))))
           .when(open, (el) => el.child(div().pl(18).pt(6).text_size(12.5).text_color(t.muted)
-            .child(TextView.markdown(`${pre}chat-brief-${x.id}`, literal(x.text) || " ").selectable(true)))), 12, 0);
+            .child(this.mdText(`${pre}chat-brief-${x.id}`, literal(x.text), t)))), 12, 0);
       }
       case "video":
         // A video the agent showed: the window can't play one, so a line that opens it in the system's player (clickRow)
@@ -3764,7 +3850,7 @@ export default class Chat extends View {
         return pad(v_flex().w_full().gap(4).px(12).py(10).rounded(10).border_1().border_color(t.border)
           .child(div().text_size(12).font_medium().text_color(x.closed ? t.dim : t.blocked)
             .child(tr(x.closed === "answered" ? WORDS.askedAnswered : x.closed ? WORDS.askedClosed : WORDS.asked)))
-          .child(div().text_color(x.closed ? t.muted : t.foreground).child(TextView.markdown(`${pre}chat-md-${x.id}`, x.text).selectable(true))));
+          .child(div().text_color(x.closed ? t.muted : t.foreground).child(this.mdText(`${pre}chat-md-${x.id}`, x.text, t))));
       case "error":
         return pad(div().w_full().text_size(12.5).text_color(t.blocked).child(tr(x.text)));
       case "tools": {
@@ -5064,12 +5150,6 @@ export default class Chat extends View {
         })
         // How far down the list a press was, for the action bands (rows take no handlers).
         .on_mouse_down("left", (e) => { this.bodyPress = unzoom(e.local_position?.y); })
-        // Rows' hover styles show on a redraw: one per 6 px the pointer moves down or up.
-        .on_mouse_move((e, cx) => {
-          const b = Math.floor(unzoom(e.local_position?.y ?? 0) / 6);
-          if (b !== this.hoverBand) { this.hoverBand = b; cx.notify(); }
-        })
-        .on_hover((hovered, cx) => { if (!hovered) { this.hoverBand = null; cx.notify(); } })
         .on_scroll_wheel((e, cx) => {
           const y = e.delta?.y ?? 0;
           // Where the list is scrolled to, as near as known (the list doesn't say): wheel moves it.
@@ -5101,7 +5181,6 @@ export default class Chat extends View {
           .track_scroll(this.scroll).size_full()
           .on_item_click((key, cx) => this.clickRow(key, rows, cx, sizes)))
         .child(Scrollbar.vertical("chat-rows").absolute().inset_0())
-        .child(this.measurer(rows, keys, t))
         // Cards' controls measured (strips.js hit()), and where question cards' keys come in.
         .child(strips.measure(t, rows.filter((r) => r.kind === "cardstrip").map((r) => r.s), this.cardW, (cx) => cx.notify(), unzoom)
           .child(div().id("mw-accept").flex_none().on_size_change((size, cx) => { const w = unzoom(size.width); if (this.cardW.get("accept") !== w) { this.cardW.set("accept", w); cx.notify(); } })
@@ -5135,34 +5214,4 @@ export default class Chat extends View {
       .child(div().flex_none().h(12));
   }
 
-  // Rows not measured yet, drawn once out of sight at the list's width; their heights go to
-  // the list, which then places every row exactly. Those near what is shown go first.
-  measurer(rows, keys, t) {
-    const near = this.anchor && Date.now() < this.anchor.until
-      ? Math.max(0, rows.findIndex((r) => r.id === this.anchor.id))
-      : this.range ? this.range.start : rows.length - 1;
-    // Rows never measured, nearest first; and, measured again, the rows on screen and those
-    // measured in the last few seconds: markdown can lay out a moment after its first frame (a
-    // long message first measures as one line), so a height is never taken once and kept.
-    const now = Date.now();
-    const lo = Math.max(0, (this.range?.start ?? rows.length) - 2), hi = Math.min(rows.length, (this.range?.end ?? 0) + 2);
-    const fresh = rows.map((_, i) => i).filter((i) => !this.heights.has(keys[i]))
-      .sort((a, b) => Math.abs(a - near) - Math.abs(b - near)).slice(0, 30);
-    const again = rows.map((_, i) => i).filter((i) => this.heights.has(keys[i]) && ((i >= lo && i < hi) || now - (this.measuredAt.get(keys[i]) ?? 0) < 4000));
-    const order = [...new Set([...fresh, ...again])].slice(0, 60);
-    return div().absolute().top(0).left(0).w(this.width).h(0).overflow_hidden().opacity(0)
-      .child(v_flex().w_full().children(order.map((i) => div().id(`m${this.measureGen}-${keys[i]}`).flex_none().w_full()
-        .on_size_change((size, cx) => {
-          if (!this.measuredAt.has(keys[i])) this.measuredAt.set(keys[i], Date.now());
-          const h = unzoom(size.height);
-          if (this.heights.get(keys[i]) === h) return;
-          this.heights.set(keys[i], h);
-          if (this.pinned) this.stick = true;
-          if (this.anchor && Date.now() < this.anchor.until) this.reanchor = true;
-          cx.notify();
-        })
-        // Its words' ids carry the width's generation too, as the list's rows do: kept from an older width, a
-        // reply measured at the wrap it first had there (shorter or taller than drawn: the next row over it, #775).
-        .child(this.row(rows[i], t, `m${this.measureGen}-`)))));
-  }
 }

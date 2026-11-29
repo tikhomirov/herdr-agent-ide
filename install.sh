@@ -20,12 +20,19 @@ for a in "$@"; do case "$a" in --force) force=1 ;; --hib) link=1 ;; --deps) deps
 mods=$(python3 -c 'import json,sys;print(" ".join(json.load(open(sys.argv[1]))["mods"]))' "$here/lib/manifest.json")
 
 mkdir -p "$home/mods" "$home/layouts" "$home/lib" "$home/bin"
+# Stage outside mods/: a folder named `<mod>.new` inside mods/ is a live mod to Herdr, and it
+# writes a 320px block into the layout (then the window shows "did not load").
+stage=$home/.ide-stage
+mkdir -p "$stage"
 for m in $mods; do
   [ -d "$here/mods/$m" ] || { echo "missing mods/$m" >&2; exit 1; }
-  rm -rf "$home/mods/$m.new"; cp -R "$here/mods/$m" "$home/mods/$m.new"
-  rm -rf "$home/mods/$m"; mv "$home/mods/$m.new" "$home/mods/$m"
+  rm -rf "$stage/$m"
+  cp -R "$here/mods/$m" "$stage/$m"
+  rm -rf "$home/mods/$m" "$home/mods/$m.new"
+  mv "$stage/$m" "$home/mods/$m"
   echo "mod    $m"
 done
+rm -rf "$stage"
 chmod +x "$home/mods/ide-browser/hib" "$home/mods/ide-browser/viewer.js" \
   "$home/mods/chat-acp/bridge.mjs" "$home/mods/chat-acp/pi-shim.sh" \
   "$home/mods/tasks/bin/herdr-task" "$home/mods/artifacts/bin/herdr-artifact"
@@ -117,6 +124,30 @@ def load(p):
 def save(p, t):
     json.dump(t, open(p, "w"), indent=2)
     open(p, "a").write("\n")
+# Herdr treats mods/<name>.new as a mod and may pin a 320px block into the layout. Drop those.
+def strip_new(n):
+    if not isinstance(n, dict):
+        return n
+    kids = n.get("children")
+    if isinstance(kids, list):
+        n["children"] = [strip_new(k) for k in kids if not (
+            isinstance(k, dict) and str((k.get("content") or {}).get("mod") or "").endswith(".new"))]
+    if "file" in n and isinstance(n["file"], dict):
+        n["file"] = strip_new(n["file"])
+    return n
+stripped = False
+for dirpath, _, files in os.walk(layouts):
+    for fn in files:
+        if not fn.endswith(".json"): continue
+        p = os.path.join(dirpath, fn)
+        t = load(p)
+        if not t: continue
+        before = json.dumps(t, sort_keys=True)
+        t = strip_new(t)
+        if json.dumps(t, sort_keys=True) != before:
+            save(p, t); stripped = True
+if stripped:
+    print("layout: removed leftover <mod>.new blocks")
 # A machine that already has werlang/herdr-file-editor keeps it in the Files block.
 if os.path.isdir(os.path.join(mods, "file-editor")):
     def use_editor(path, copied):
