@@ -34,10 +34,17 @@ export function mentionedIn(text, tasks) {
   });
 }
 
-// The words as the agent gets them: the reply tag, the task tags, then the person's text.
+// Quoted words from a bubble, as a fenced block the agent can see (Cursor's chat_selection).
+export function selectionBlock(quote) {
+  const t = String(quote ?? "").trim();
+  if (!t) return "";
+  return "```chat_selection\nselected_text:\n" + t + "\n```\n\n";
+}
+
+// The words as the agent gets them: the reply tag, the task tags, the quoted selection, then the person's text.
 export function messageBody({ text, quote = null, tags = "" }) {
   const reply = quote ? `<hc reply-to="${excerpt(quote, 80)}"/>\n` : "";
-  return reply + tags + text;
+  return reply + tags + selectionBlock(quote) + text;
 }
 
 // The agent waits on its own dialog: Esc closes it, then the words go once it takes typing again.

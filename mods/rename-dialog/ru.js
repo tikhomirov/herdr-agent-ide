@@ -13,6 +13,8 @@ export default {
  "Remote": "Сервер",
  "Browser": "Браузер",
  "Chat": "Чат",
+ "Add quote": "Добавить цитату",
+ "Selected from chat": "Выделено в чате",
  "Terminal": "Терминал",
  "Terminals": "Терминалы",
  "Agents": "Агенты",
